@@ -108,3 +108,33 @@ func TestExampleFileLoads(t *testing.T) {
 		t.Fatalf("config.example.toml does not load: %v", err)
 	}
 }
+
+// [handoff]: three URLs together, a return_url on /auth/callback, and a bounded session (OS-SC4).
+func TestHandoff(t *testing.T) {
+	clearEnv(t)
+	const base = "[gateway]\ndsn = \"postgres://u@h/db\"\n[handoff]\n"
+	const good = "authorize_url = \"https://console.example.com/screen/authorize\"\nexchange_url = \"http://127.0.0.1:8080/screen/exchange\"\nreturn_url = \"https://screen.example.com/auth/callback\"\n"
+	cfg, err := Load(write(t, base+good))
+	if err != nil || !cfg.HandoffEnabled() || cfg.Handoff.SessionMinutes != 60 {
+		t.Fatalf("a hand-off: %v %+v", err, cfg.Handoff)
+	}
+	// Guests may be kept out with the hand-off alone.
+	if _, err := Load(write(t, base+good+"[access]\nguests = false\n")); err != nil {
+		t.Fatalf("guests = false with a hand-off: %v", err)
+	}
+	if plain, err := Load(write(t, "[gateway]\ndsn = \"postgres://u@h/db\"\n")); err != nil || plain.HandoffEnabled() {
+		t.Fatalf("no hand-off by default: %v", err)
+	}
+	for want, text := range map[string]string{
+		"set together":            "authorize_url = \"https://console.example.com/a\"\n",
+		"handoff.exchange_url":    "authorize_url = \"https://c.example.com/a\"\nexchange_url = \"ftp://c/x\"\nreturn_url = \"https://s.example.com/auth/callback\"\n",
+		"must be this service's":  "authorize_url = \"https://c.example.com/a\"\nexchange_url = \"https://c.example.com/x\"\nreturn_url = \"https://s.example.com/callback\"\n",
+		"without a query":         "authorize_url = \"https://c.example.com/a\"\nexchange_url = \"https://c.example.com/x\"\nreturn_url = \"https://s.example.com/auth/callback?x=1\"\n",
+		"handoff.session_minutes": good + "session_minutes = 2\n",
+		"handoff.authorize_url":   "authorize_url = \"https://u@c.example.com/a\"\nexchange_url = \"https://c.example.com/x\"\nreturn_url = \"https://s.example.com/auth/callback\"\n",
+	} {
+		if _, err := Load(write(t, base+text)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("handoff %q: error %v, want one that mentions %q", text, err, want)
+		}
+	}
+}

@@ -131,6 +131,12 @@ fetches the replay again. After 3 such rounds without a match the load counts as
 never changes the role by itself: the label of OS-D3a.5 and the view follow what `api/identity`
 answers.
 
+OS-N3a. Renewing a hand-off sign-in (`docs/spec-service.md` OS-SN10). When `api/identity` carries
+`handoff: true` and the role it answers falls from `admin` or `user` to `guest`, the page reloads
+itself once, so that the service hands off to the gateway again and the visitor keeps the view of a
+signed-in role while the gateway session lasts. A page that started as `guest` never reloads for
+this.
+
 OS-N4. A replay window is fetched when it is selected and again each time the playhead restarts
 (OS-R2), so a screen that runs unattended shows new buckets. A refresh keeps the playhead.
 

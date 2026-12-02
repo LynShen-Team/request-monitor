@@ -29,6 +29,7 @@ type Config struct {
 	Ingest   Ingest     `toml:"ingest"`
 	Live     Live       `toml:"live"`
 	Embed    Embed      `toml:"embed"`
+	Handoff  Handoff    `toml:"handoff"`
 	Screen   Screen     `toml:"screen"`
 	Upstream []Upstream `toml:"upstream"`
 	Dev      Dev        `toml:"dev"`
@@ -111,6 +112,21 @@ type Embed struct {
 	// Ancestors are the origins (scheme://host[:port]) of the pages that may frame /embed.
 	// Empty: no page may; every other page of the screen may never be framed.
 	Ancestors []string `toml:"ancestors"`
+}
+
+// Handoff is the sign-in hand-off (spec OS-SN10, OS-SC4): the gateway hands a one-time code over
+// through the browser, and the service trades it for a role. The three URLs are set together.
+type Handoff struct {
+	// AuthorizeURL is the gateway page the browser is sent to; the service adds return_to and
+	// state to its query.
+	AuthorizeURL string `toml:"authorize_url"`
+	// ExchangeURL is the gateway endpoint the service trades a code at, server to server.
+	ExchangeURL string `toml:"exchange_url"`
+	// ReturnURL is this service's /auth/callback as the browser reaches it.
+	ReturnURL string `toml:"return_url"`
+	// SessionMinutes is the longest a sign-in lasts here (default 60); the gateway may end it
+	// sooner.
+	SessionMinutes int `toml:"session_minutes"`
 }
 
 type Ingest struct {
@@ -210,6 +226,9 @@ func Load(path string) (*Config, error) {
 	if cfg.Live.WindowMinutes == 0 {
 		cfg.Live.WindowMinutes = 15
 	}
+	if cfg.Handoff.SessionMinutes == 0 {
+		cfg.Handoff.SessionMinutes = 60
+	}
 	return cfg, cfg.validate()
 }
 
@@ -248,8 +267,11 @@ func (c *Config) validate() error {
 			return fmt.Errorf("config: embed.ancestors: %w", err)
 		}
 	}
-	if !c.GuestsAllowed() && c.Gateway.APIURL == "" && c.Dev.Viewer != "admin" {
-		return fmt.Errorf("config: access.guests = false needs gateway.api_url: without it nobody can be identified and nobody could open the screen")
+	if err := c.Handoff.validate(); err != nil {
+		return err
+	}
+	if !c.GuestsAllowed() && c.Gateway.APIURL == "" && !c.HandoffEnabled() && c.Dev.Viewer != "admin" {
+		return fmt.Errorf("config: access.guests = false needs gateway.api_url or [handoff]: without them nobody can be identified and nobody could open the screen")
 	}
 	switch c.Dev.Viewer {
 	case "", "guest":
@@ -267,6 +289,34 @@ func (c *Config) validate() error {
 	}
 	return nil
 }
+
+func (h Handoff) validate() error {
+	set := 0
+	for key, value := range map[string]string{"authorize_url": h.AuthorizeURL, "exchange_url": h.ExchangeURL, "return_url": h.ReturnURL} {
+		if value == "" {
+			continue
+		}
+		set++
+		if u, err := url.Parse(value); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+			return fmt.Errorf("config: handoff.%s must be an http or https URL", key)
+		}
+	}
+	if set != 0 && set != 3 {
+		return fmt.Errorf("config: handoff.authorize_url, handoff.exchange_url and handoff.return_url are set together")
+	}
+	if set == 3 {
+		if u, _ := url.Parse(h.ReturnURL); u.Path != "/auth/callback" || u.RawQuery != "" {
+			return fmt.Errorf("config: handoff.return_url must be this service's /auth/callback, without a query")
+		}
+	}
+	if h.SessionMinutes < 5 || h.SessionMinutes > 1440 {
+		return fmt.Errorf("config: handoff.session_minutes must be between 5 and 1440")
+	}
+	return nil
+}
+
+// HandoffEnabled reports whether the sign-in hand-off of [handoff] is on.
+func (c *Config) HandoffEnabled() bool { return c.Handoff.AuthorizeURL != "" }
 
 // LiveEnabled reports whether live mode is on.
 func (c *Config) LiveEnabled() bool { return c.Live.Enabled == nil || *c.Live.Enabled }

@@ -32,6 +32,20 @@ lon = 0.0
 # guests = true
 # login_url = "https://console.example.com/login"
 
+[handoff]
+# Sign-in hand-off (spec OS-SN10), for a gateway that supports it. A page load first passes
+# through the gateway, which sends the browser back with a one-time code; the service trades the
+# code for a role and an expiry and keeps a short sign-in of its own, so the gateway's session never
+# reaches this service. Set the three URLs together, or none.
+# The gateway page the browser is sent to; return_to and state are added to its query.
+# authorize_url = "https://console.example.com/api/dashboard/screen/authorize"
+# The gateway endpoint the code is traded at, server to server (an internal address is best).
+# exchange_url = "http://127.0.0.1:8080/api/screen/exchange"
+# This service's /auth/callback as the browser reaches it.
+# return_url = "https://screen.example.com/auth/callback"
+# The longest a sign-in lasts here, in minutes (5 to 1440); the gateway may end it sooner.
+# session_minutes = 60
+
 [geo]
 # A MaxMind-format city database: DB-IP City Lite (free, CC BY 4.0) or GeoLite2-City.
 mmdb = "data/dbip-city-lite.mmdb"

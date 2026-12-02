@@ -15,6 +15,7 @@ import (
 	"github.com/LynShen-Team/request-monitor/internal/config"
 	"github.com/LynShen-Team/request-monitor/internal/gateway"
 	"github.com/LynShen-Team/request-monitor/internal/geo"
+	"github.com/LynShen-Team/request-monitor/internal/handoff"
 	"github.com/LynShen-Team/request-monitor/internal/identity"
 	"github.com/LynShen-Team/request-monitor/internal/screen"
 )
@@ -24,6 +25,7 @@ type Server struct {
 	cfg         *config.Config
 	screen      *screen.Service
 	identity    *identity.Service
+	handoff     *handoff.Service
 	live        *screen.Live
 	caps        gateway.Capabilities
 	kind        string
@@ -49,6 +51,9 @@ type Options struct {
 	Screen *screen.Service
 	// Identity finds the visitor's role; nil means every visitor is a guest.
 	Identity *identity.Service
+	// Handoff signs a visitor in from the gateway's one-time code (spec OS-SN10); nil when
+	// [handoff] is not configured.
+	Handoff *handoff.Service
 	// Live answers live events; nil means the service has no live mode.
 	Live        *screen.Live
 	Adapter     gateway.Adapter
@@ -64,6 +69,7 @@ func New(o Options) *Server {
 		cfg:         o.Config,
 		screen:      o.Screen,
 		identity:    o.Identity,
+		handoff:     o.Handoff,
 		live:        o.Live,
 		caps:        o.Adapter.Capabilities(),
 		kind:        o.Adapter.Kind(),
@@ -100,6 +106,10 @@ func New(o Options) *Server {
 	s.mux.HandleFunc("/api/live", s.json(true, s.liveEvents))
 	s.mux.HandleFunc("/brand/logo-day", s.logo(o.Config.Screen.LogoDayFile, o.Config.Screen.LogoNightFile))
 	s.mux.HandleFunc("/brand/logo-night", s.logo(o.Config.Screen.LogoNightFile, o.Config.Screen.LogoDayFile))
+	if s.handoff != nil {
+		s.mux.HandleFunc(handoff.StartPath, s.handoff.HandleStart)
+		s.mux.HandleFunc(handoff.CallbackPath, s.handoff.HandleCallback)
+	}
 	s.mux.HandleFunc("/", s.static)
 	return s
 }
@@ -122,14 +132,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // visitor decides who is looking, which view they receive, and whether they may open the screen
-// at all (spec section 12). The role comes from the gateway session of the request; nothing the
-// page states about itself is read. `dev.viewer = "admin"` skips identification for local work
-// and is honoured on a loopback listener only.
+// at all (spec section 12). The role comes from the hand-off session (OS-SN10.6), else from the
+// gateway session of the request; nothing the page states about itself is read.
+// `dev.viewer = "admin"` skips identification for local work and is honoured on a loopback
+// listener only.
 func (s *Server) visitor(r *http.Request) (identity.Role, screen.Viewer, bool) {
 	if s.cfg.Dev.Viewer == "admin" && s.cfg.Loopback() {
 		return identity.Admin, screen.Admin, true
 	}
-	switch s.identity.Identify(r) {
+	role, ok := s.handoff.Role(r)
+	if !ok {
+		role = s.identity.Identify(r)
+	}
+	switch role {
 	case identity.Admin:
 		return identity.Admin, screen.Admin, true
 	case identity.User:
@@ -189,6 +204,10 @@ func (s *Server) whoami(r *http.Request) (any, error) {
 	answer := map[string]any{"role": string(role), "allowed": allowed}
 	if !allowed && s.cfg.Access.LoginURL != "" {
 		answer["loginUrl"] = s.cfg.Access.LoginURL
+	}
+	if s.handoff != nil {
+		// The page renews an ended sign-in through the gateway (docs/spec-screen.md OS-N3a).
+		answer["handoff"] = true
 	}
 	return answer, nil
 }
@@ -285,7 +304,8 @@ func (s *Server) logo(primary, fallback string) http.HandlerFunc {
 
 // static serves the front end; a path that is not a file is the page itself.
 func (s *Server) static(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	// /auth/ is the hand-off's (OS-SN10); without [handoff] it does not exist.
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/auth/") {
 		http.NotFound(w, r)
 		return
 	}
@@ -295,6 +315,11 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	}
 	if info, err := fs.Stat(s.web, name); err != nil || info.IsDir() {
 		name = "index.html"
+	}
+	if name == "index.html" && s.handoff.AutoStart(r) {
+		// A page load without a sign-in asks the gateway first (OS-SN10.1).
+		s.handoff.Start(w, r, r.URL.RequestURI())
+		return
 	}
 	if name == "index.html" {
 		w.Header().Set("Cache-Control", "no-cache")

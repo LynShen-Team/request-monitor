@@ -73,6 +73,8 @@ interface Identity {
   /** Null when the service could not be asked. */
   allowed: boolean | null;
   loginUrl: string | null;
+  /** The service signs visitors in through the gateway's hand-off (OS-SN10). */
+  handoff: boolean;
 }
 
 /** A sign-in address is used only when it is an http(s) URL: the page makes a link of it. */
@@ -89,11 +91,11 @@ function loginAddress(value: unknown): string | null {
 /** Who the service says the visitor is. A visitor it could not be asked about is a guest. */
 async function identify(): Promise<Identity> {
   try {
-    const answer = await get<{ role?: unknown; allowed?: unknown; loginUrl?: unknown }>("api/identity");
+    const answer = await get<{ role?: unknown; allowed?: unknown; loginUrl?: unknown; handoff?: unknown }>("api/identity");
     const role = answer.role === "admin" || answer.role === "user" ? answer.role : "guest";
-    return { role, allowed: answer.allowed !== false, loginUrl: loginAddress(answer.loginUrl) };
+    return { role, allowed: answer.allowed !== false, loginUrl: loginAddress(answer.loginUrl), handoff: answer.handoff === true };
   } catch {
-    return { role: "guest", allowed: null, loginUrl: null };
+    return { role: "guest", allowed: null, loginUrl: null, handoff: false };
   }
 }
 
@@ -113,6 +115,10 @@ export class NetConfig implements ConfigSource {
  */
 export class NetSession {
   version: string;
+  /** The role the page shows now. */
+  role: Role;
+  /** Whether the service signs visitors in through the gateway's hand-off (OS-SN10). */
+  handoff: boolean;
   /** The visitor's role now. Called when the topology version changed: a new role is one cause. */
   onRole?: (role: Role) => void;
   /** The service asks for a sign-in: the session ended and the deployment lets no guest in. */
@@ -120,8 +126,26 @@ export class NetSession {
   private readonly listeners: Array<(topology: Topology, baseline24h: Baseline) => void> = [];
   private refreshing: Promise<void> | null = null;
 
-  constructor(version: string) {
+  constructor(version: string, role: Role = "guest", handoff = false) {
     this.version = version;
+    this.role = role;
+    this.handoff = handoff;
+  }
+
+  /**
+   * OS-N3a: a hand-off sign-in that ended is renewed by loading the page again, which passes
+   * through the gateway. True when the page reloads.
+   */
+  private renew(next: Role): boolean {
+    if (!this.handoff || this.role === "guest" || next !== "guest") return false;
+    window.location.reload();
+    return true;
+  }
+
+  /** The service asks for a sign-in: renew a hand-off sign-in, else tell the page. */
+  loginRequired() {
+    if (this.renew("guest")) return;
+    this.onLoginRequired?.();
   }
 
   /** Called with every newer topology. */
@@ -137,7 +161,11 @@ export class NetSession {
         const changed = next.version !== this.version;
         this.version = next.version;
         // The role first: the page reads a topology with the viewer it belongs to.
-        if (identity.allowed !== null) this.onRole?.(identity.role);
+        if (identity.allowed !== null) {
+          if (identity.handoff && this.renew(identity.role)) return;
+          this.role = identity.role;
+          this.onRole?.(identity.role);
+        }
         if (changed) for (const listener of this.listeners) listener(next.topology, next.baseline24h);
       } finally {
         this.refreshing = null;
@@ -168,7 +196,7 @@ export class NetReplay implements ReplaySource {
       if (answer.version !== this.session.version) throw new Error("the topology kept changing while the replay was loaded");
       return answer.data;
     } catch (error) {
-      if (error instanceof Denied) this.session.onLoginRequired?.();
+      if (error instanceof Denied) this.session.loginRequired();
       throw error;
     }
   }
@@ -198,7 +226,7 @@ export async function openNetwork(): Promise<NetSources> {
   if (identity.allowed === false) throw gate();
   try {
     const [meta, topology] = await Promise.all([get<Meta>("api/meta"), get<TopologyAnswer>("api/topology")]);
-    const session = new NetSession(topology.version);
+    const session = new NetSession(topology.version, identity.role, identity.handoff);
     const replay = new NetReplay(session);
     const live = new NetLive(topology, meta.capabilities, {
       fetchLive,
@@ -207,7 +235,7 @@ export async function openNetwork(): Promise<NetSources> {
         session.refresh().catch((error: unknown) => {
           throw error instanceof Denied ? new LiveRefused("login_required") : error;
         }),
-      loginRequired: () => session.onLoginRequired?.(),
+      loginRequired: () => session.loginRequired(),
       setTimer: (run, ms) => window.setTimeout(run, ms),
       clearTimer: (timer) => window.clearTimeout(timer as number),
     });

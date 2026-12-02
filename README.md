@@ -119,7 +119,9 @@ bin/request-monitor serve -config demo/config.toml
 
 配置里写上 `gateway.api_url`（网关自己的接口地址），并把 Request Monitor 放在和网关同一个父域名下的子域名，浏览器就会带上网关的登录状态，服务拿它去问网关「这是谁」，每个凭证的答案最多缓存 60 秒。
 
-不想让没登录的人打开，就设 `access.guests = false` 和 `access.login_url`：没登录的人会看到「请先登录」，登录后回到页面自动打开。服务会经手访客的登录凭证，只能放在和网关同样受信任的机器上。
+网关支持「登录交接」时（规格 OS-SN10），更稳妥的做法是配 `[handoff]`：打开页面时浏览器先去网关走一趟，网关只把一个一次性码交回来，服务拿码换到「管理员 / 用户」和到期时间，再记一个自己的短时登录。网关的登录凭证不会到服务这里，大屏也就不必和网关共用父域名的 Cookie。嵌入页（`/embed`）和框架里的页面不会跳去网关。
+
+不想让没登录的人打开，就设 `access.guests = false` 和 `access.login_url`：没登录的人会看到「请先登录」，登录后回到页面自动打开。只用 `gateway.api_url` 时服务会经手访客的登录凭证，只能放在和网关同样受信任的机器上。
 
 ## 配置
 
@@ -135,6 +137,8 @@ bin/request-monitor serve -config demo/config.toml
 | `gateway.api_url` | 空 | 网关自己的接口地址，只用来识别身份；空着就把所有人当访客 |
 | `gateway.name` `region` `lat` `lon` | | 网关在地图上的位置 |
 | `access.guests` / `access.login_url` | `true` / 空 | 访客能不能打开，打不开时去哪登录 |
+| `handoff.authorize_url` `exchange_url` `return_url` | 空 | 登录交接：网关的交接页、换码接口、本服务的 `/auth/callback`；三个一起配 |
+| `handoff.session_minutes` | `60` | 交接来的登录最多保持多久（网关给的到期时间更早就按网关的） |
 | `geo.mmdb` | 空 | MaxMind 格式的城市库：DB-IP City Lite（免费，CC BY 4.0）或 GeoLite2-City |
 | `geo.min_clients` | `3` | 一个地区一天里至少有几个不同客户端才单独显示 |
 | `ingest.backfill_days` | `30` | 第一次启动读多少天历史（1 到 90） |

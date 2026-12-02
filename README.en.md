@@ -121,7 +121,9 @@ Then open `http://127.0.0.1:8787` (change `listen` in the configuration if the p
 
 Set `gateway.api_url` (the gateway's own API) and serve Request Monitor from a subdomain of the gateway's parent domain. The browser then sends the gateway's sign-in along, and the service asks the gateway who the visitor is; it caches each answer for at most 60 seconds.
 
-To keep out visitors who are not signed in, set `access.guests = false` and `access.login_url`: they see a sign-in prompt and return to the page after signing in. The service handles the visitors' sign-in credentials, so run it only on a machine trusted as much as the gateway.
+When the gateway supports the sign-in hand-off (spec OS-SN10), configure `[handoff]` instead: a page load first passes through the gateway, which hands back a one-time code; the service trades the code for a role (admin or user) and an expiry and keeps a short sign-in of its own. The gateway's credential never reaches the service, so the screen need not share a parent-domain cookie with the gateway. The embed page (`/embed`) and framed pages never leave for the gateway.
+
+To keep out visitors who are not signed in, set `access.guests = false` and `access.login_url`: they see a sign-in prompt and return to the page after signing in. With `gateway.api_url` alone the service handles the visitors' sign-in credentials, so run it only on a machine trusted as much as the gateway.
 
 ## Configuration
 
@@ -137,6 +139,8 @@ To keep out visitors who are not signed in, set `access.guests = false` and `acc
 | `gateway.api_url` | empty | The gateway's own API, used for identification only; empty makes every visitor a guest |
 | `gateway.name` `region` `lat` `lon` | | Where the gateway is on the map |
 | `access.guests` / `access.login_url` | `true` / empty | Whether guests may open the page, and where to sign in otherwise |
+| `handoff.authorize_url` `exchange_url` `return_url` | empty | Sign-in hand-off: the gateway's hand-off page, its code exchange, and this service's `/auth/callback`; set all three together |
+| `handoff.session_minutes` | `60` | The longest a handed-off sign-in lasts (the gateway's expiry wins when earlier) |
 | `geo.mmdb` | empty | A MaxMind-format city database: DB-IP City Lite (free, CC BY 4.0) or GeoLite2-City |
 | `geo.min_clients` | `3` | Distinct clients a region needs in a day to be shown on its own |
 | `ingest.backfill_days` | `30` | Days of history read on first start (1 to 90) |

@@ -25,6 +25,7 @@ import (
 	"github.com/LynShen-Team/request-monitor/internal/gateway"
 	"github.com/LynShen-Team/request-monitor/internal/gateway/lynshen"
 	"github.com/LynShen-Team/request-monitor/internal/geo"
+	"github.com/LynShen-Team/request-monitor/internal/handoff"
 	"github.com/LynShen-Team/request-monitor/internal/identity"
 	"github.com/LynShen-Team/request-monitor/internal/ingest"
 	"github.com/LynShen-Team/request-monitor/internal/screen"
@@ -162,6 +163,23 @@ func serve(args []string) error {
 	} else if cfg.Dev.Viewer != "admin" {
 		log.Warn("gateway.api_url is not set: every visitor is a guest and receives the restricted view")
 	}
+	// The sign-in hand-off (spec OS-SN10): the gateway hands over a role, never its session.
+	var hand *handoff.Service
+	if cfg.HandoffEnabled() {
+		h, err := handoff.New(handoff.Config{
+			AuthorizeURL: cfg.Handoff.AuthorizeURL,
+			ExchangeURL:  cfg.Handoff.ExchangeURL,
+			ReturnURL:    cfg.Handoff.ReturnURL,
+			Session:      time.Duration(cfg.Handoff.SessionMinutes) * time.Minute,
+		})
+		if err != nil {
+			return err
+		}
+		hand = h
+		if cfg.Gateway.APIURL != "" {
+			log.Info("handoff and gateway.api_url are both set: the gateway's session cookie is still read; remove gateway.api_url once the gateway no longer shares it (OS-SN11)")
+		}
+	}
 	if !cfg.GuestsAllowed() {
 		log.Info("access.guests = false: a visitor who is not signed in to the gateway cannot open the screen")
 	}
@@ -179,7 +197,7 @@ func serve(args []string) error {
 	if cfg.WebDir != "" {
 		web = os.DirFS(cfg.WebDir)
 	}
-	handler := api.New(api.Options{Config: cfg, Screen: scr, Identity: identity.New(verifier), Live: live, Adapter: p.adapter, Geo: p.geo, GeoReady: p.geoReady, Backfilling: ing.Backfilling, Web: web, Log: log})
+	handler := api.New(api.Options{Config: cfg, Screen: scr, Identity: identity.New(verifier), Handoff: hand, Live: live, Adapter: p.adapter, Geo: p.geo, GeoReady: p.geoReady, Backfilling: ing.Backfilling, Web: web, Log: log})
 	server := &http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -67,11 +67,13 @@ an operator can override it per Channel (an anycast CDN address has no meaningfu
 OS-B6. Identification is automatic and happens in the service, on every request and on the event
 stream.
 
-1. LynShen: the gateway sets the session cookie `monoize_session` for the parent domain of its
-   public origin (`dashboard-session-authentication.spec.md` DSA1), so a screen served from a
-   subdomain of the same domain receives it. The service takes the token from that cookie, or from
-   an `Authorization: Bearer` header, and asks the gateway `GET /api/dashboard/auth/me` (DSA6,
-   DSA10). Role `admin` or `super_admin` is `admin`; any other signed-in role is `user`.
+1. LynShen: the gateway set the session cookie `monoize_session` for the parent domain of its
+   public origin (`dashboard-session-authentication.spec.md` DSA1 before its host-only change), so
+   a screen served from a subdomain of the same domain received it. The service takes the token
+   from that cookie, or from an `Authorization: Bearer` header, and asks the gateway
+   `GET /api/dashboard/auth/me` (DSA6, DSA10). Role `admin` or `super_admin` is `admin`; any other
+   signed-in role is `user`. A gateway whose session cookie no longer reaches the screen hands the
+   role over instead (OS-SN10); the service then never receives a gateway credential.
 2. No token, an expired token, a `401`, or a gateway that does not answer within 3 s is `guest`.
    The service MUST NOT fall back to `admin` or `user`.
 3. The service caches the answer per token for at most 60 s and MUST NOT accept a role from a
@@ -369,13 +371,15 @@ OS-SH2. Endpoints:
 
 | Path | Answer |
 | --- | --- |
-| `/api/identity` | `{ "role": "admin" \| "user" \| "guest", "allowed": boolean, "loginUrl"?: string }` (OS-SN5; `role` as in `web/src/core/identity.ts`) |
+| `/api/identity` | `{ "role": "admin" \| "user" \| "guest", "allowed": boolean, "loginUrl"?: string, "handoff"?: true }` (OS-SN5, OS-SN10; `role` as in `web/src/core/identity.ts`) |
 | `/api/config` | a `ScreenConfig` (`web/src/core/config.ts`): `title`, and when set `logo`, `note`, `attribution` |
 | `/api/meta` | `{ "gateway": string, "capabilities": Capabilities, "minClients": number, "backfilling": boolean }` |
 | `/api/topology` | `{ "version": string, "topology": Topology, "baseline24h": { "total", "errors" } }` |
 | `/api/replay?window=24h\|7d\|30d` | `{ "version": string, "data": ReplayData }`; `400 invalid_window` otherwise |
 | `/api/live`, `/api/live?after=<cursor>` | live events, OS-SR6 |
 | `/healthz` | `ok` |
+| `/auth/start?next=<path>` | `302` to the gateway's hand-off (OS-SN10); `404` without `[handoff]` |
+| `/auth/callback` | the gateway's return (OS-SN10): `303` to the page it started from; `404` without `[handoff]` |
 
 `Capabilities` is `{ "live": "none" | "replayed" | "realtime", "origin": boolean, "errors": boolean,
 "durationPrecisionMs": number }` (OS-SA4). `backfilling` is true while OS-SI2 has not finished, so
@@ -430,8 +434,15 @@ wildcard, a keyword, a second source in one entry) is an error. Default: empty.
 
 OS-SC3. `gateway.api_url` is the base URL of the gateway's own HTTP API, used for identification
 only. `access.guests` (default `true`) and `access.login_url` are the guest setting of OS-SN5.
-`access.guests = false` without `gateway.api_url` is an error, because nobody could open the
-screen.
+`access.guests = false` without `gateway.api_url` and without `[handoff]` is an error, because
+nobody could open the screen.
+
+OS-SC4. `[handoff]` turns on the sign-in hand-off of OS-SN10: `authorize_url` (the gateway page the
+browser is sent to), `exchange_url` (the gateway endpoint the service trades a code at, server to
+server; an internal address is best), `return_url` (this service's `/auth/callback` as the browser
+reaches it: an `http` or `https` URL whose path is `/auth/callback`, without query or fragment), and
+`session_minutes` (default 60, from 5 to 1440). The three URLs are set together or not at all; each
+is an `http` or `https` URL.
 
 ## 11. Verification
 
@@ -495,7 +506,53 @@ OS-SN8. Every `/api/` answer carries `Vary: Cookie, Authorization` and
 another origin cannot read an answer.
 
 OS-SN9. Because the service receives the session credentials of its visitors, administrators
-included, it MUST run on infrastructure that is trusted like the gateway itself.
+included, it MUST run on infrastructure that is trusted like the gateway itself. With the hand-off
+of OS-SN10 alone (no `gateway.api_url`) it receives none: only a role and an expiry.
+
+OS-SN10. Sign-in hand-off. With `[handoff]` (OS-SC4) the service learns a visitor's role from a
+one-time code that the gateway hands over through the browser, so the gateway's session never
+reaches the service. The gateway side is a protocol, not an adapter: any gateway that implements
+it can be used.
+
+1. Start. `GET /auth/start?next=<path>`, and every page load of a visitor without a hand-off
+   session and without the tried mark (item 4), start a hand-off. A page load is a `GET` that
+   serves `index.html` (OS-SH8), not `/embed` and without `embed=1`, with `Sec-Fetch-Dest` absent or
+   `document` (never a frame). The service makes a state of 32 random bytes (base64url), keeps it
+   with `next` for 5 minutes (at most 10 000 open states; the oldest goes first), sets it in the
+   state cookie (`HttpOnly`, `SameSite=Lax`, `Path=/`, 5 minutes), and answers `302` to
+   `authorize_url` with the query parameters `return_to=<return_url>` and `state=<state>` added.
+   `next` is a path of this service (it starts with one `/`); anything else is `/`.
+2. The gateway sends the browser to `<return_url>?code=<code>&state=<state>` when the visitor is
+   signed in there, and to `<return_url>?error=<reason>&state=<state>` otherwise.
+3. `GET /auth/callback`. The `state` parameter MUST equal the state cookie and an open state, which
+   it closes (one use); otherwise nobody signs in and the answer is `303` to `/`. With a `code` the
+   service sends `POST <exchange_url>` with the JSON body `{ "code": "<code>" }`, through no proxy,
+   following no redirect, within 3 s. Only `200` with a JSON object whose `role` is `admin` or `user`
+   and whose `expires_at` (unix seconds) lies in the future signs the visitor in, with that role,
+   until `expires_at` or `session_minutes` from now, whichever is earlier. The service then sets the
+   session cookie: 32 random bytes (base64url), of which it keeps only the SHA-256 in memory (at
+   most 10 000 sessions), `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` up to the end of the
+   sign-in. Every other outcome (an `error`, no code, any other answer, no answer) is `guest`. The
+   answer clears the state cookie and is `303` to the kept `next`.
+4. Tried mark. A hand-off that ends as `guest` sets the tried mark, a cookie that lives 2 minutes,
+   so a guest is not sent to the gateway on every page load; a sign-in clears it.
+   `/auth/start` ignores it.
+5. When `return_url` is `https`, every cookie of this rule is `Secure` and its name starts with
+   `__Host-`: `__Host-request_monitor_session`, `__Host-request_monitor_handoff`,
+   `__Host-request_monitor_tried`; over `http` (development) the names lack the prefix.
+6. Identification (OS-SN1): a live hand-off session first; without one, the credential of OS-SN2
+   when `gateway.api_url` is set; else `guest`. A hand-off session ends at its expiry, and with a
+   restart of the service: the next page load hands off again.
+7. `/api/identity` carries `"handoff": true` with `[handoff]`, so that the page renews an ended
+   sign-in (`docs/spec-screen.md` OS-N3a).
+8. Why it is safe: the code is good for one exchange and is not a gateway credential; the state
+   ties the callback to the browser that started it, so a code that reaches another browser signs
+   nobody in; `return_url` is fixed by configuration and the gateway accepts only its own list.
+
+OS-SN11. Moving a deployment from OS-SN2 to OS-SN10: first run a version with `[handoff]` support
+and `gateway.api_url` still set; turn `[handoff]` on as soon as the gateway serves the hand-off;
+remove `gateway.api_url` once the gateway's session cookie no longer reaches the screen, so the
+service stops reading it.
 
 ## 13. Live mode by replay
 
