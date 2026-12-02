@@ -33,11 +33,15 @@ type Topology struct {
 }
 
 type ReplayBucket struct {
-	T0      int64   `json:"t0"`
-	Total   int64   `json:"total"`
-	Errors  int64   `json:"errors"`
-	TTFBP50 float64 `json:"ttfbP50"`
-	// Routes holds packed triples: route index (-1 = rejected at the gateway), requests, errors.
+	T0     int64 `json:"t0"`
+	Total  int64 `json:"total"`
+	Errors int64 `json:"errors"`
+	// UserSide counts the requests on the caller's side: refusals and clients that went away
+	// (docs/spec-screen.md OS-L2). They are in Total and not in Errors.
+	UserSide int64   `json:"userSide"`
+	TTFBP50  float64 `json:"ttfbP50"`
+	// Routes holds packed quadruples: route index (-1 = rejected at the gateway), requests,
+	// errors, user-side requests.
 	Routes  []int64 `json:"routes"`
 	Origins []int64 `json:"origins"`
 	Models  []int64 `json:"models"`

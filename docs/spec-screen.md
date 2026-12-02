@@ -47,9 +47,11 @@ exactly one `end`, all with the same `id`.
 - `route` carries the index of the selected Group · Channel pair. A second `route` for one `id`
   means that the attempt of the previous `route` failed (fail-forward).
 - `ttfb` carries `ttfbMs`.
-- `end` carries `status` in {`success`, `error`, `client_gone`}, `ttfbMs`, `durationMs`, and
-  `errorCode` when `status = error`. An `end` with no preceding `route` is a request that the
-  gateway rejected before it selected a Channel.
+- `end` carries `status` in {`success`, `error`, `client_gone`, `refused`}, `ttfbMs`,
+  `durationMs`, and `errorCode` when `status` is `error` or `refused`. `refused` is a request the
+  gateway refused because the caller hit a limit of its own (`docs/spec-service.md` OS-SA2b). An
+  `end` with no preceding `route` is a request that the gateway rejected before it selected a
+  Channel.
 
 OS-D3. A route is shown by its user-facing Group name and Channel name, joined as
 `Group · Channel`. An upstream site is the city of the address that the Channel base URL host
@@ -77,7 +79,8 @@ it sends data (`docs/spec-service.md` OS-B6).
 
 OS-D4. `ReplayData` has `stepMs` and one bucket per step: 5 minutes for `24h` (288 buckets), 30
 minutes for `7d` (336 buckets), 2 hours for `30d` (360 buckets). A bucket holds the request count,
-the error count, the TTFB median, the request and error count per route, the request count per
+the error count, the user-side count (OS-L2), the TTFB median, the request, error, and user-side
+count per route, the request count per
 origin, and the request count per model.
 
 OS-D5. Capabilities. A source states what its gateway records (`Capabilities` in
@@ -345,8 +348,14 @@ model for past buckets (`docs/spec-service.md` OS-B4).
 OS-L1. Requests per second = `start` events of the last 10 s divided by 10. The peak is the
 largest 10-second bar of the last 30 minutes, divided by 10.
 
-OS-L2. Success rate = 1 − errors / ended requests over the last 5 minutes. `client_gone` is not an
-error.
+OS-L2. Success rate = successes / (successes + errors) over the last 5 minutes. A request on the
+caller's side, `refused` (the caller hit its own concurrency cap, balance, or model limit) or
+`client_gone`, is neither: it is counted as 用户侧拒绝 beside the failures and left out of every
+success rate (the headline, a route row, an upstream site's colour, the detail card, the sparkline,
+and replay). Reason: the gateway's own dashboards leave these out (owner, 2026-12-02); counted as
+failures, a member's concurrency cap lowered the success rate of a healthy gateway. The success
+rate card shows the failure count below the rate (the user-side count in its tooltip); in replay the
+summary card shows the user-side count as a figure beside the failures.
 
 OS-L3. TTFB median and 95th percentile are taken over requests that ended in the last 5 minutes
 and have a `ttfbMs`.
@@ -362,8 +371,11 @@ OS-L6. The feed lists the 11 requests with the newest state change, newest first
 after it, then the duration, `客户端断开`, or the error code.
 
 OS-L7. The timeline shows the last 30 minutes in 10-second bars: `start` count, with the count of
-requests that ended in `error` during the bar drawn in the error colour. Hovering a bar shows its
-time range, request count, and error count.
+requests that ended in `error` during the bar drawn in the error colour from the top, and below it
+the count that ended on the caller's side (OS-L2) in the warning colour. Hovering a bar shows its
+time range, request count, error count, and user-side count (`用户侧拒绝`). The legend names the
+warning colour `用户侧拒绝` whenever the gateway records failures; a feed row shows a refusal's
+error code in the warning colour.
 
 ## 4. Replay
 

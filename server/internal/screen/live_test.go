@@ -86,10 +86,10 @@ func lifecycles(t *testing.T, answer liveAnswer, topology screen.Topology) [][]l
 		if first.Type != "start" || last.Type != "end" || first.Origin == nil || !origins[*first.Origin] || first.Model == "" {
 			t.Fatalf("lifecycle %d: starts with %+v and ends with %+v", id, first, last)
 		}
-		if last.DurationMs == nil || last.T-first.T != *last.DurationMs || (last.Status != "success" && last.Status != "error" && last.Status != "client_gone") {
+		if last.DurationMs == nil || last.T-first.T != *last.DurationMs || (last.Status != "success" && last.Status != "error" && last.Status != "client_gone" && last.Status != "refused") {
 			t.Fatalf("lifecycle %d: end %+v after a start at %d", id, last, first.T)
 		}
-		if (last.Status == "error") != (last.ErrorCode != "") {
+		if (last.Status == "error" || last.Status == "refused") != (last.ErrorCode != "") {
 			t.Fatalf("lifecycle %d: status %q with error code %q", id, last.Status, last.ErrorCode)
 		}
 		var ttfb *liveEvent

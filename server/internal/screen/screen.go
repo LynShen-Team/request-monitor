@@ -333,31 +333,34 @@ func versionOf(topology Topology) (string, error) {
 // mergeBuckets sums fine buckets into one replay bucket, with indices of one viewer's topology.
 func mergeBuckets(parts []fine, t0 int64, routeIndex map[int64]int, originIndex map[int64]int, originCount int, modelIndex map[int64]int, modelCount int) ReplayBucket {
 	out := ReplayBucket{T0: t0, Origins: make([]int64, originCount), Models: make([]int64, modelCount)}
-	type pair struct{ n, errors int64 }
-	perRoute := map[int]*pair{}
+	type counts struct{ n, errors, userSide int64 }
+	perRoute := map[int]*counts{}
 	var merged hist.H
 	for i := range parts {
 		f := &parts[i]
 		for _, row := range f.routes {
 			out.Total += row.n
+			if row.status == gateway.StatusError {
+				out.Errors += row.n
+			} else if row.status.UserSide() {
+				out.UserSide += row.n
+			}
 			index, ok := routeIndex[row.route]
 			if !ok {
 				// A route that is not in this topology cannot be named; its requests still count
 				// in the totals.
-				if row.status == gateway.StatusError {
-					out.Errors += row.n
-				}
 				continue
 			}
-			p := perRoute[index]
-			if p == nil {
-				p = &pair{}
-				perRoute[index] = p
+			c := perRoute[index]
+			if c == nil {
+				c = &counts{}
+				perRoute[index] = c
 			}
-			p.n += row.n
+			c.n += row.n
 			if row.status == gateway.StatusError {
-				p.errors += row.n
-				out.Errors += row.n
+				c.errors += row.n
+			} else if row.status.UserSide() {
+				c.userSide += row.n
 			}
 		}
 		for _, row := range f.origins {
@@ -375,9 +378,10 @@ func mergeBuckets(parts []fine, t0 int64, routeIndex map[int64]int, originIndex 
 		indices = append(indices, index)
 	}
 	sort.Ints(indices)
-	out.Routes = make([]int64, 0, len(indices)*3)
+	out.Routes = make([]int64, 0, len(indices)*4)
 	for _, index := range indices {
-		out.Routes = append(out.Routes, int64(index), perRoute[index].n, perRoute[index].errors)
+		c := perRoute[index]
+		out.Routes = append(out.Routes, int64(index), c.n, c.errors, c.userSide)
 	}
 	out.TTFBP50 = float64(int64(merged.Quantile(0.5) + 0.5))
 	return out

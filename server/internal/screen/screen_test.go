@@ -101,16 +101,17 @@ func checkEndToEnd(t *testing.T, env *testenv.Env) {
 			}
 			var windowTotal int64
 			for i, b := range data.Buckets {
-				var routes, routeErrors, origins, models int64
-				if len(b.Routes)%3 != 0 {
-					t.Fatalf("%s %s bucket %d: routes is not a list of triples", label, name, i)
+				var routes, routeErrors, routeUserSide, origins, models int64
+				if len(b.Routes)%4 != 0 {
+					t.Fatalf("%s %s bucket %d: routes is not a list of quadruples", label, name, i)
 				}
-				for j := 0; j < len(b.Routes); j += 3 {
+				for j := 0; j < len(b.Routes); j += 4 {
 					if index := b.Routes[j]; index < -1 || index >= int64(len(view.Topology.Routes)) {
 						t.Fatalf("%s %s bucket %d: route index %d is out of range", label, name, i, index)
 					}
 					routes += b.Routes[j+1]
 					routeErrors += b.Routes[j+2]
+					routeUserSide += b.Routes[j+3]
 				}
 				for _, n := range b.Origins {
 					origins += n
@@ -118,8 +119,8 @@ func checkEndToEnd(t *testing.T, env *testenv.Env) {
 				for _, n := range b.Models {
 					models += n
 				}
-				if routes != b.Total || routeErrors != b.Errors || models != b.Total || origins > b.Total {
-					t.Fatalf("%s %s bucket %d: total %d errors %d, but routes %d/%d, models %d, origins %d", label, name, i, b.Total, b.Errors, routes, routeErrors, models, origins)
+				if routes != b.Total || routeErrors != b.Errors || routeUserSide != b.UserSide || b.Errors+b.UserSide > b.Total || models != b.Total || origins > b.Total {
+					t.Fatalf("%s %s bucket %d: total %d errors %d user-side %d, but routes %d/%d/%d, models %d, origins %d", label, name, i, b.Total, b.Errors, b.UserSide, routes, routeErrors, routeUserSide, models, origins)
 				}
 				if len(b.Origins) != len(view.Topology.Origins) || len(b.Models) != len(data.Models) {
 					t.Fatalf("%s %s bucket %d: origins or models have the wrong length", label, name, i)
@@ -297,5 +298,35 @@ func TestNothingSensitiveIsStoredOrServed(t *testing.T) {
 			continue
 		}
 		assertClean(t, "the store file"+suffix, data)
+	}
+}
+
+// A store written by an older rollup revision has every day of the window read again, so that
+// past days count refusals apart from errors as well (spec OS-SI2a).
+func TestOlderRollupsAreReadAgain(t *testing.T) {
+	env := testenv.New(t, testenv.Options{})
+	ctx := context.Background()
+	from, to := backfilledRange(env)
+	start, _ := env.Store.DayRange(env.Store.PrevDay(env.Store.Day(testenv.Now)))
+	day := store.Bucket(start)
+	// Yesterday as an older revision stored it: emptied, and the revision is 1.
+	if err := env.Store.ReplaceRange(day, day+288, store.NewAggregate()); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Store.SetMeta("rollup_revision", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := ingest.Reconcile(ctx, env.Adapter, env.Store, from, to); err != nil || result.Different == 0 {
+		t.Fatalf("the emptied day still matches: %+v (%v)", result, err)
+	}
+	if err := env.Ingest.Backfill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ingest.Reconcile(ctx, env.Adapter, env.Store, from, to)
+	if err != nil || result.Different != 0 || result.GatewayTotal == 0 {
+		t.Fatalf("after the backfill of a new revision: %+v (%v)", result, err)
+	}
+	if v, _, _ := env.Store.Meta("rollup_revision"); v != "2" {
+		t.Fatalf("revision %q after the backfill", v)
 	}
 }

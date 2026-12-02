@@ -238,10 +238,15 @@ export class PreviewReplay implements ReplaySource {
     const routes: number[] = [];
     const scale = hourTotal > 0 ? total / hourTotal : 0;
     const errScale = hourErr > 0 ? errors / hourErr : 0;
+    let userSide = 0;
     for (const [route, count] of routeCount) {
       const c = count * scale;
       if (c <= 0) continue;
-      routes.push(route, c, Math.min(c, (routeErr.get(route) ?? 0) * errScale));
+      const e = Math.min(c, (routeErr.get(route) ?? 0) * errScale);
+      // Rejected at the gateway and not failed: a refusal. Served: a share went away (OS-L2).
+      const user = Math.max(0, Math.min(c - e, route < 0 ? c - (routeErr.get(route) ?? 0) * scale : c * GONE_SHARE));
+      userSide += user;
+      routes.push(route, c, e, user);
     }
     const modelScale = modelTotal > 0 ? total / modelTotal : 0;
     const shares = originShares(t0 + stepMs / 2);
@@ -249,6 +254,7 @@ export class PreviewReplay implements ReplaySource {
       t0,
       total,
       errors,
+      userSide,
       ttfbP50,
       routes,
       origins: shares.map((share) => share * total),
@@ -262,7 +268,11 @@ interface Pending {
   event: LiveEvent;
 }
 
-const GATEWAY_REJECTIONS = ["rate_limit_exceeded", "bound_channel_unavailable", "model_not_found", "no_healthy_upstream"];
+const GATEWAY_REJECTIONS = ["bound_channel_unavailable", "no_healthy_upstream"];
+/** Refusals on the caller's side: the gateway's own codes for a caller that hit its own limit. */
+const GATEWAY_REFUSALS = ["concurrent_request_limit", "concurrent_request_limit", "insufficient_balance", "model_not_found"];
+/** Share of served requests whose client goes away before the end. */
+const GONE_SHARE = 0.0066;
 const UPSTREAM_ERRORS = ["upstream_error", "upstream_error", "upstream_error", "503", "upstream_stream_decode_failed", "request_timeout"];
 
 /**
@@ -347,10 +357,12 @@ export class PreviewLive implements LiveSource {
     const route = this.data.pairs[pair * 3 + 1]!;
     this.push({ type: "start", id, t, origin, model });
 
-    if (this.random() < 0.006) {
-      const errorCode = GATEWAY_REJECTIONS[Math.floor(this.random() * GATEWAY_REJECTIONS.length)]!;
+    if (this.random() < 0.02) {
+      const refused = this.random() < 0.7;
+      const codes = refused ? GATEWAY_REFUSALS : GATEWAY_REJECTIONS;
+      const errorCode = codes[Math.floor(this.random() * codes.length)]!;
       const durationMs = Math.round(20 + this.random() * 160);
-      this.push({ type: "end", id, t: t + durationMs, status: "error", ttfbMs: null, durationMs, errorCode });
+      this.push({ type: "end", id, t: t + durationMs, status: refused ? "refused" : "error", ttfbMs: null, durationMs, errorCode });
       return;
     }
 
@@ -377,7 +389,7 @@ export class PreviewLive implements LiveSource {
     const ttfbMs = Math.round(at - t + this.lognormal(Math.max(400, info.ttfb || 3000), 0.75));
     const body = this.lognormal(Math.max(600, (info.dur || 7000) - (info.ttfb || 3000)), 0.95);
     const durationMs = Math.round(Math.min(240_000, ttfbMs + body));
-    const status: FlowStatus = this.random() < 0.0066 ? "client_gone" : "success";
+    const status: FlowStatus = this.random() < GONE_SHARE ? "client_gone" : "success";
     if (stream) this.push({ type: "ttfb", id, t: t + ttfbMs, ttfbMs });
     this.push({ type: "end", id, t: t + durationMs, status, ttfbMs: stream ? ttfbMs : null, durationMs });
   }

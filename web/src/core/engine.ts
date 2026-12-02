@@ -1,3 +1,4 @@
+import { isUserSide, ROUTE_STRIDE, successRate } from "./model";
 import type { Capabilities, FlowStatus, LiveEvent, LiveSource, ReplayData, ReplaySource, ReplayWindow, Topology, Viewer } from "./model";
 import { formatSeconds } from "./format";
 import type { AggregateFlow, FlowView, MapNode, Tone, ViewMode } from "./view";
@@ -100,6 +101,8 @@ export interface Snapshot {
     rpsPeak: number;
     successRate: number;
     errors: number;
+    /** Requests on the caller's side (OS-L2), shown as 用户侧拒绝. */
+    userSide: number;
     ttfbP50: number;
     ttfbP95: number;
     inflight: number;
@@ -113,7 +116,7 @@ export interface Snapshot {
   sites: RankRow[];
   groups: RankRow[];
   ticker: TickerRow[];
-  timeline: { start: number; stepMs: number; total: number[]; errors: number[]; cursor: number; live: boolean };
+  timeline: { start: number; stepMs: number; total: number[]; errors: number[]; userSide: number[]; cursor: number; live: boolean };
   range: { from: number; to: number };
 }
 
@@ -168,7 +171,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   playing: true,
   speed: 1,
   wholeWindow: false,
-  kpi: { rps: 0, rpsPeak: 0, successRate: 1, errors: 0, ttfbP50: 0, ttfbP95: 0, inflight: 0, total: 0, failover: 0 },
+  kpi: { rps: 0, rpsPeak: 0, successRate: 1, errors: 0, userSide: 0, ttfbP50: 0, ttfbP95: 0, inflight: 0, total: 0, failover: 0 },
   spark: { rps: [], ttfb: [], ok: [] },
   models: [],
   routes: [],
@@ -176,7 +179,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   sites: [],
   groups: [],
   ticker: [],
-  timeline: { start: 0, stepMs: LIVE_BAR_MS, total: [], errors: [], cursor: 0, live: true },
+  timeline: { start: 0, stepMs: LIVE_BAR_MS, total: [], errors: [], userSide: [], cursor: 0, live: true },
   range: { from: 0, to: 0 },
 };
 
@@ -356,8 +359,8 @@ export class OpsEngine {
    * Merges per-route counters into the rows the current viewer may see: a restricted Group is one
    * row, every other route its own.
    */
-  private routeRows(count: Map<number, number>, err: Map<number, number>, ttfb: Map<number, number[]> | null): RouteRow[] {
-    const rows = new Map<string, RouteRow & { errors: number; samples: number[] }>();
+  private routeRows(count: Map<number, number>, err: Map<number, number>, user: Map<number, number>, ttfb: Map<number, number[]> | null): RouteRow[] {
+    const rows = new Map<string, RouteRow & { errors: number; userSide: number; samples: number[] }>();
     let total = 0;
     for (const [index, value] of count) {
       if (index < 0 || value < 0.5) continue;
@@ -367,11 +370,12 @@ export class OpsEngine {
       total += value;
       let row = rows.get(key);
       if (!row) {
-        row = { key, name: this.labelOf(index), group: info.group, channel: merged ? "" : info.channel, site: merged ? "" : info.upstream ? (this.siteName.get(info.upstream) ?? "") : "", restricted: merged, count: 0, share: 0, okRate: 1, ttfbP50: 0, lastAt: 0, errors: 0, samples: [] };
+        row = { key, name: this.labelOf(index), group: info.group, channel: merged ? "" : info.channel, site: merged ? "" : info.upstream ? (this.siteName.get(info.upstream) ?? "") : "", restricted: merged, count: 0, share: 0, okRate: 1, ttfbP50: 0, lastAt: 0, errors: 0, userSide: 0, samples: [] };
         rows.set(key, row);
       }
       row.count += value;
       row.errors += err.get(index) ?? 0;
+      row.userSide += user.get(index) ?? 0;
       row.lastAt = Math.max(row.lastAt, this.routeLastAt.get(index) ?? 0);
       const samples = ttfb?.get(index);
       if (samples) row.samples.push(...samples);
@@ -379,7 +383,7 @@ export class OpsEngine {
     return [...rows.values()]
       .sort((a, b) => b.count - a.count)
       .slice(0, 9)
-      .map(({ errors, samples, ...row }) => ({ ...row, share: total > 0 ? row.count / total : 0, okRate: row.count > 0 ? 1 - errors / row.count : 1, ttfbP50: percentile(samples.sort((a, b) => a - b), 0.5) }));
+      .map(({ errors, userSide, samples, ...row }) => ({ ...row, share: total > 0 ? row.count / total : 0, okRate: successRate(row.count - errors - userSide, errors), ttfbP50: percentile(samples.sort((a, b) => a - b), 0.5) }));
   }
 
   private feedRows(): TickerRow[] {
@@ -659,6 +663,7 @@ export class OpsEngine {
       this.extraTotal++;
       if (event.status === "error") this.extraErrors++;
     }
+    // A refusal and a client that went away are on the caller's side: drawn in the warning colour (OS-L2).
     const tone: Tone = event.status === "success" ? "ok" : event.status === "error" ? "err" : "gone";
     this.pushTicker(event.id, flight, event.t, { status: event.status, ttfbMs: event.ttfbMs, durationMs: event.durationMs, errorCode: event.errorCode });
     const site = flight.site;
@@ -675,7 +680,7 @@ export class OpsEngine {
       if (site) {
         this.schedule(startAt, (at) => {
           this.renderer.pulse(`up:${site}`, tone, rel(at), tone === "err" ? 1.5 : 0.8);
-          const outcome = tone === "err" ? (event.errorCode ?? "失败") : tone === "gone" ? "客户端断开" : formatSeconds(event.durationMs);
+          const outcome = event.status === "error" ? (event.errorCode ?? "失败") : event.status === "refused" ? (event.errorCode ?? "用户侧拒绝") : event.status === "client_gone" ? "客户端断开" : formatSeconds(event.durationMs);
           this.renderer.tag(`up:${site}`, `${label} · ${outcome}`, tone, rel(at));
           this.renderer.comet(gw, `up:${site}`, "out", tone, rel(at), 640, true, 0.95);
         });
@@ -695,6 +700,7 @@ export class OpsEngine {
     const originCount = new Map<string, number>();
     const siteCount = new Map<string, number>();
     const siteErr = new Map<string, number>();
+    const siteOk = new Map<string, number>();
     for (let i = this.done.length - 1; i >= 0; i--) {
       const d = this.done[i]!;
       if (d.t < from) break;
@@ -703,6 +709,7 @@ export class OpsEngine {
       if (!site) continue;
       siteCount.set(site, (siteCount.get(site) ?? 0) + 1);
       if (d.status === "error") siteErr.set(site, (siteErr.get(site) ?? 0) + 1);
+      else if (d.status === "success") siteOk.set(site, (siteOk.get(site) ?? 0) + 1);
     }
     const maxOrigin = Math.max(1, ...originCount.values());
     for (const origin of this.topology.origins) this.renderer.setNodeMeta(`o:${origin.id}`, { value: (originCount.get(origin.id) ?? 0) / maxOrigin });
@@ -714,7 +721,7 @@ export class OpsEngine {
       const busy = inflight.get(site.id) ?? 0;
       this.renderer.setNodeMeta(`up:${site.id}`, {
         value: count / maxSite,
-        health: !this.live.capabilities.errors ? null : count > 0 ? 1 - (siteErr.get(site.id) ?? 0) / count : 1,
+        health: !this.live.capabilities.errors ? null : successRate(siteOk.get(site.id) ?? 0, siteErr.get(site.id) ?? 0),
         sub: busy > 0 ? `在途 ${busy}` : "",
       });
     }
@@ -734,6 +741,7 @@ export class OpsEngine {
     const start = end - bars * LIVE_BAR_MS;
     const total = new Array<number>(bars).fill(0);
     const errors = new Array<number>(bars).fill(0);
+    const userSide = new Array<number>(bars).fill(0);
     for (const t of this.starts) {
       const i = Math.floor((t - start) / LIVE_BAR_MS);
       if (i >= 0 && i < bars) total[i]!++;
@@ -744,9 +752,10 @@ export class OpsEngine {
     for (const d of this.done) {
       const i = Math.floor((d.t - start) / LIVE_BAR_MS);
       if (i < 0 || i >= bars) continue;
-      doneBar[i]!++;
       if (d.status === "error") errors[i]!++;
+      else if (isUserSide(d.status)) userSide[i]!++;
       else okBar[i]!++;
+      if (!isUserSide(d.status)) doneBar[i]!++;
       if (d.ttfbMs !== null) ttfbBar[i]!.push(d.ttfbMs);
     }
 
@@ -757,6 +766,7 @@ export class OpsEngine {
 
     let ok = 0;
     let err = 0;
+    let user = 0;
     const ttfbs: number[] = [];
     const models = new Map<string, number>();
     const origins = new Map<string, number>();
@@ -764,6 +774,7 @@ export class OpsEngine {
     const groups = new Map<string, number>();
     const routeCount = new Map<number, number>();
     const routeErr = new Map<number, number>();
+    const routeUser = new Map<number, number>();
     const routeTtfb = new Map<number, number[]>();
     for (let i = this.done.length - 1; i >= 0; i--) {
       const d = this.done[i]!;
@@ -775,6 +786,7 @@ export class OpsEngine {
       if (d.route !== null) {
         routeCount.set(d.route, (routeCount.get(d.route) ?? 0) + 1);
         if (d.status === "error") routeErr.set(d.route, (routeErr.get(d.route) ?? 0) + 1);
+        else if (isUserSide(d.status)) routeUser.set(d.route, (routeUser.get(d.route) ?? 0) + 1);
         if (d.ttfbMs !== null) {
           const list = routeTtfb.get(d.route);
           if (list) list.push(d.ttfbMs);
@@ -787,12 +799,13 @@ export class OpsEngine {
       }
       if (d.t >= now - KPI_WINDOW_MS) {
         if (d.status === "error") err++;
+        else if (isUserSide(d.status)) user++;
         else ok++;
         if (d.ttfbMs !== null) ttfbs.push(d.ttfbMs);
       }
     }
     ttfbs.sort((a, b) => a - b);
-    const routes = this.routeRows(routeCount, routeErr, routeTtfb);
+    const routes = this.routeRows(routeCount, routeErr, routeUser, routeTtfb);
 
     const sparkFrom = bars - 60;
     return {
@@ -810,8 +823,9 @@ export class OpsEngine {
       kpi: {
         rps: recentStarts / 10,
         rpsPeak: peak,
-        successRate: ok + err > 0 ? ok / (ok + err) : 1,
+        successRate: successRate(ok, err),
         errors: err,
+        userSide: user,
         ttfbP50: percentile(ttfbs, 0.5),
         ttfbP95: percentile(ttfbs, 0.95),
         inflight: this.flights.size,
@@ -847,7 +861,7 @@ export class OpsEngine {
       sites: topRows(sites, (key) => this.siteName.get(key) ?? key, 6),
       groups: topRows(groups, (key) => key, 6),
       ticker: this.feedRows(),
-      timeline: { start, stepMs: LIVE_BAR_MS, total, errors, cursor: (now - start) / (end - start), live: true },
+      timeline: { start, stepMs: LIVE_BAR_MS, total, errors, userSide, cursor: (now - start) / (end - start), live: true },
       range: { from: now - PANEL_WINDOW_MS, to: now },
     };
   }
@@ -898,15 +912,19 @@ export class OpsEngine {
       const mine = (route: number) => route >= 0 && (kind === "gateway" || this.siteOf(route) === key);
       const count = new Map<number, number>();
       const err = new Map<number, number>();
+      const user = new Map<number, number>();
       let requests = kind === "gateway" ? sum.total : 0;
       let errors = kind === "gateway" ? sum.errors : 0;
+      let userSide = kind === "gateway" ? sum.userSide : 0;
       for (const [route, value] of sum.routeCount) {
         if (!mine(route)) continue;
         count.set(route, value);
         err.set(route, sum.routeErr.get(route) ?? 0);
+        user.set(route, sum.routeUser.get(route) ?? 0);
         if (kind !== "gateway") {
           requests += value;
           errors += sum.routeErr.get(route) ?? 0;
+          userSide += sum.routeUser.get(route) ?? 0;
         }
       }
       const siteCount = new Map<string, number>();
@@ -921,11 +939,11 @@ export class OpsEngine {
         scope,
         requests,
         share: sum.total > 0 ? requests / sum.total : 0,
-        okRate: this.live.capabilities.errors && requests > 0 ? 1 - errors / requests : null,
+        okRate: this.live.capabilities.errors && requests > 0 ? successRate(requests - errors - userSide, errors) : null,
         ttfbP50: kind === "gateway" && sum.ttfbP50 > 0 ? sum.ttfbP50 : null,
         inflight: null,
         models: kind === "gateway" ? sum.models.map((value, i) => ({ key: String(i), name: data.models[i]!, count: value, share: sum.total > 0 ? value / sum.total : 0 })).filter((row) => row.count >= 0.5).sort((a, b) => b.count - a.count).slice(0, 5) : [],
-        routes: this.routeRows(count, err, null).slice(0, 5),
+        routes: this.routeRows(count, err, user, null).slice(0, 5),
         origins: kind === "gateway" ? topRows(originCount, names.origin, 5) : [],
         sites: kind === "gateway" ? topRows(siteCount, names.site, 5) : [],
         recent: [],
@@ -933,7 +951,7 @@ export class OpsEngine {
           const bucket = data.buckets[i]!;
           if (kind === "gateway") return bucket.total;
           let v = 0;
-          for (let j = 0; j < bucket.routes.length; j += 3) if (mine(bucket.routes[j]!)) v += bucket.routes[j + 1]!;
+          for (let j = 0; j < bucket.routes.length; j += ROUTE_STRIDE) if (mine(bucket.routes[j]!)) v += bucket.routes[j + 1]!;
           return v;
         }),
         noBreakdown: kind !== "gateway",
@@ -946,12 +964,14 @@ export class OpsEngine {
     const sites = new Map<string, number>();
     const count = new Map<number, number>();
     const err = new Map<number, number>();
+    const user = new Map<number, number>();
     const ttfb = new Map<number, number[]>();
     const samples: number[] = [];
     const recent: RecentRow[] = [];
     const trend = new Array<number>(30).fill(0);
     let requests = 0;
     let errors = 0;
+    let userSide = 0;
     let all = 0;
     for (let i = this.done.length - 1; i >= 0; i--) {
       const d = this.done[i]!;
@@ -964,12 +984,14 @@ export class OpsEngine {
       if (!match) continue;
       requests++;
       if (d.status === "error") errors++;
+      else if (isUserSide(d.status)) userSide++;
       if (d.ttfbMs !== null) samples.push(d.ttfbMs);
       models.set(d.model, (models.get(d.model) ?? 0) + 1);
       origins.set(d.origin, (origins.get(d.origin) ?? 0) + 1);
       if (d.route !== null) {
         count.set(d.route, (count.get(d.route) ?? 0) + 1);
         if (d.status === "error") err.set(d.route, (err.get(d.route) ?? 0) + 1);
+        else if (isUserSide(d.status)) user.set(d.route, (user.get(d.route) ?? 0) + 1);
         if (d.ttfbMs !== null) {
           const list = ttfb.get(d.route);
           if (list) list.push(d.ttfbMs);
@@ -988,11 +1010,11 @@ export class OpsEngine {
       scope: "近 15 分钟",
       requests,
       share: all > 0 ? requests / all : 0,
-      okRate: this.live.capabilities.errors && requests > 0 ? 1 - errors / requests : null,
+      okRate: this.live.capabilities.errors && requests > 0 ? successRate(requests - errors - userSide, errors) : null,
       ttfbP50: samples.length > 0 ? percentile(samples, 0.5) : null,
       inflight,
       models: topRows(models, (k) => k, 5),
-      routes: this.routeRows(count, err, ttfb).slice(0, 5),
+      routes: this.routeRows(count, err, user, ttfb).slice(0, 5),
       origins: kind === "origin" ? [] : topRows(origins, names.origin, 5),
       sites: kind === "upstream" ? [] : topRows(sites, names.site, 5),
       recent,
@@ -1013,23 +1035,27 @@ export class OpsEngine {
     const models = new Array<number>(data.models.length).fill(0);
     const routeCount = new Map<number, number>();
     const routeErr = new Map<number, number>();
+    const routeUser = new Map<number, number>();
     let total = 0;
     let errors = 0;
+    let userSide = 0;
     let ttfb = 0;
     for (let i = from; i <= to; i++) {
       const b = data.buckets[i]!;
       total += b.total;
       errors += b.errors;
+      userSide += b.userSide ?? 0;
       ttfb += b.ttfbP50 * b.total;
       for (let j = 0; j < origins.length; j++) origins[j]! += b.origins[j] ?? 0;
       for (let j = 0; j < models.length; j++) models[j]! += b.models[j] ?? 0;
-      for (let j = 0; j < b.routes.length; j += 3) {
+      for (let j = 0; j < b.routes.length; j += ROUTE_STRIDE) {
         const r = b.routes[j]!;
         routeCount.set(r, (routeCount.get(r) ?? 0) + b.routes[j + 1]!);
         routeErr.set(r, (routeErr.get(r) ?? 0) + b.routes[j + 2]!);
+        routeUser.set(r, (routeUser.get(r) ?? 0) + b.routes[j + 3]!);
       }
     }
-    return { origins, models, routeCount, routeErr, total, errors, ttfbP50: total > 0 ? ttfb / total : 0 };
+    return { origins, models, routeCount, routeErr, routeUser, total, errors, userSide, ttfbP50: total > 0 ? ttfb / total : 0 };
   }
 
   private replaySpan(data: ReplayData): [number, number] {
@@ -1054,17 +1080,20 @@ export class OpsEngine {
     });
     const siteCount = new Map<string, number>();
     const siteErr = new Map<string, number>();
+    const siteUser = new Map<string, number>();
     for (const [route, count] of sum.routeCount) {
       const site = route >= 0 ? this.siteOf(route) : null;
       if (!site) continue;
       siteCount.set(site, (siteCount.get(site) ?? 0) + count);
       siteErr.set(site, (siteErr.get(site) ?? 0) + (sum.routeErr.get(route) ?? 0));
+      siteUser.set(site, (siteUser.get(site) ?? 0) + (sum.routeUser.get(route) ?? 0));
     }
     const maxSite = Math.max(1e-9, ...siteCount.values());
     for (const site of this.topology.upstreams) {
       // Bucket counts are scaled shares of an hour, so a site can hold a fraction of one request.
       const count = (siteCount.get(site.id) ?? 0) >= 0.5 ? siteCount.get(site.id)! : 0;
-      const errShare = count > 0 ? (siteErr.get(site.id) ?? 0) / count : 0;
+      const failed = siteErr.get(site.id) ?? 0;
+      const errShare = count > 0 ? 1 - successRate(count - failed - (siteUser.get(site.id) ?? 0), failed) : 0;
       const level = (count / maxSite) * Math.min(1, (sum.total / scale) * 1.15 + 0.08);
       this.renderer.setNodeMeta(`up:${site.id}`, {
         value: level,
@@ -1088,7 +1117,7 @@ export class OpsEngine {
       if (i <= upTo) cumulative += data.buckets[i]!.total;
       peak = Math.max(peak, data.buckets[i]!.total / (data.stepMs / 1000));
     }
-    const routes = this.routeRows(sum.routeCount, sum.routeErr, null);
+    const routes = this.routeRows(sum.routeCount, sum.routeErr, sum.routeUser, null);
     // Requests that the source places in no region (OS-SV5) are one row of their own, so the
     // shares add up to all requests.
     const placed = sum.origins.reduce((a, b) => a + b, 0);
@@ -1131,8 +1160,9 @@ export class OpsEngine {
       kpi: {
         rps: sum.total / seconds,
         rpsPeak: peak,
-        successRate: sum.total > 0 ? 1 - sum.errors / sum.total : 1,
+        successRate: successRate(sum.total - sum.errors - sum.userSide, sum.errors),
         errors: sum.errors,
+        userSide: sum.userSide,
         ttfbP50: sum.ttfbP50,
         ttfbP95: 0,
         inflight: 0,
@@ -1142,7 +1172,7 @@ export class OpsEngine {
       spark: {
         rps: window.map((b) => b.total / (data.stepMs / 1000)),
         ttfb: window.map((b) => b.ttfbP50),
-        ok: window.map((b) => (b.total > 0 ? 1 - b.errors / b.total : 1)),
+        ok: window.map((b) => successRate(b.total - b.errors - (b.userSide ?? 0), b.errors)),
       },
       models: rank(sum.models, (i) => data.models[i]!, 10),
       routes,
@@ -1155,6 +1185,7 @@ export class OpsEngine {
         stepMs: data.stepMs,
         total: data.buckets.map((b) => b.total),
         errors: data.buckets.map((b) => b.errors),
+        userSide: data.buckets.map((b) => b.userSide ?? 0),
         cursor: this.wholeWindow ? 1 : (this.playhead - data.start) / (data.end - data.start),
         live: false,
       },

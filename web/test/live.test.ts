@@ -1,6 +1,6 @@
 // Unit tests of the live reader (docs/spec-screen.md OS-N9). Run with `bun test`.
 import { describe, expect, test } from "bun:test";
-import type { Capabilities, LiveEvent, Topology } from "../src/core/model";
+import { isUserSide, successRate, type Capabilities, type LiveEvent, type Topology } from "../src/core/model";
 import { LiveRefused, NetLive, RETRY_MS, liveEvents, parseLiveAnswer, type LiveDeps } from "../src/net/live";
 
 const topology: Topology = { gateway: { id: "gw", name: "G", region: "R", lat: 0, lon: 0 }, upstreams: [], origins: [], routes: [] };
@@ -258,6 +258,17 @@ describe("parsing", () => {
       { type: "route", id: 1, t: 2, route: 3 },
       { type: "end", id: 1, t: 3, status: "error", ttfbMs: null, durationMs: 5, errorCode: "503" },
     ]);
+  });
+
+  test("a refusal on the caller's side keeps its code and is not a failure (OS-L2)", () => {
+    const events = liveEvents([{ type: "end", id: 4, t: 3, status: "refused", durationMs: 2, ttfbMs: null, errorCode: "concurrent_request_limit" }]);
+    expect(events).toEqual([{ type: "end", id: 4, t: 3, status: "refused", ttfbMs: null, durationMs: 2, errorCode: "concurrent_request_limit" }]);
+    expect(isUserSide("refused")).toBe(true);
+    expect(isUserSide("client_gone")).toBe(true);
+    expect(isUserSide("error")).toBe(false);
+    // 90 successes, 10 failures, 400 refusals: the refusals do not lower the rate.
+    expect(successRate(90, 10)).toBe(0.9);
+    expect(successRate(0, 0)).toBe(1);
   });
 
   test("an answer needs version, now, cursor, and events", () => {

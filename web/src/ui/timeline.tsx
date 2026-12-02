@@ -35,6 +35,7 @@ function draw(canvas: HTMLCanvasElement, snap: Snapshot, hover: number | null) {
   const color = (name: string) => style.getPropertyValue(name).trim();
   const accent = color("--accent");
   const err = color("--err");
+  const warn = color("--warn");
   const line = color("--line");
   const text2 = color("--text-2");
   const text3 = color("--text-3");
@@ -43,7 +44,7 @@ function draw(canvas: HTMLCanvasElement, snap: Snapshot, hover: number | null) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, rect.width, rect.height);
   const u = rect.height / 72;
-  const { total, errors, cursor, live, start, stepMs } = snap.timeline;
+  const { total, errors, userSide, cursor, live, start, stepMs } = snap.timeline;
   const n = total.length;
   if (n === 0) return;
   const axis = 17 * u;
@@ -71,12 +72,22 @@ function draw(canvas: HTMLCanvasElement, snap: Snapshot, hover: number | null) {
     ctx.beginPath();
     ctx.roundRect(x, top + h - bh, barWidth, bh, [radius, radius, 0, 0]);
     ctx.fill();
+    // From the top: failures in the error colour, then requests on the caller's side in the
+    // warning colour (OS-L7).
     const failed = errors[i]!;
+    const eh = failed > 0 ? Math.max(1.5, Math.min(bh, (failed / value) * bh)) : 0;
     if (failed > 0) {
-      const eh = Math.max(1.5, Math.min(bh, (failed / value) * bh));
       ctx.fillStyle = err;
       ctx.beginPath();
       ctx.roundRect(x, top + h - bh, barWidth, eh, [radius, radius, 0, 0]);
+      ctx.fill();
+    }
+    const user = userSide[i] ?? 0;
+    if (user > 0 && eh < bh) {
+      const uh = Math.max(1.5, Math.min(bh - eh, (user / value) * bh));
+      ctx.fillStyle = warn;
+      ctx.beginPath();
+      ctx.roundRect(x, top + h - bh + eh, barWidth, uh, eh > 0 ? 0 : [radius, radius, 0, 0]);
       ctx.fill();
     }
   }
@@ -110,7 +121,7 @@ export function Timeline({ snap, engine }: { snap: Snapshot; engine: OpsEngine |
   const dragging = useRef(false);
   const [hover, setHover] = useState<{ index: number; x: number } | null>(null);
   const live = snap.mode === "live";
-  const { total, errors, start, stepMs } = snap.timeline;
+  const { total, errors, userSide, start, stepMs } = snap.timeline;
   const hoverIndex = hover && hover.index < total.length ? hover.index : null;
 
   useEffect(() => {
@@ -203,7 +214,7 @@ export function Timeline({ snap, engine }: { snap: Snapshot; engine: OpsEngine |
               {live ? `${hourMinuteSecond.format(tipFrom)} 起 10 秒` : `${dayTime.format(tipFrom)} – ${hourMinute.format(tipFrom + stepMs)}`}
             </div>
             <div>
-              请求 <b>{formatCount(total[hoverIndex] ?? 0)}</b> · 失败 <b>{formatCount(errors[hoverIndex] ?? 0)}</b>
+              请求 <b>{formatCount(total[hoverIndex] ?? 0)}</b> · 失败 <b>{formatCount(errors[hoverIndex] ?? 0)}</b> · 用户侧拒绝 <b>{formatCount(userSide[hoverIndex] ?? 0)}</b>
             </div>
           </div>
         ) : null}

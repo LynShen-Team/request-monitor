@@ -53,6 +53,8 @@ func Reconcile(ctx context.Context, adapter countingAdapter, st *store.Store, fr
 			s = gateway.StatusError
 		case "client_gone":
 			s = gateway.StatusClientGone
+		case "refused":
+			s = gateway.StatusRefused
 		default:
 			return nil
 		}

@@ -141,9 +141,16 @@ start time lies in a given half-open range.
 
 OS-SA2. A request carries: start time, client address (may be empty), model, the Group and Channel
 keys of the route that served it (none when the gateway rejected the request before it selected a
-Channel), terminal status (`success`, `error`, `client_gone`), TTFB when recorded, duration, and
-error code. An adapter MUST NOT read a user, a key, an error message, a request or response body,
+Channel), terminal status (`success`, `error`, `client_gone`, `refused`), TTFB when recorded,
+duration, and error code. An adapter MUST NOT read a user, a key, an error message, a request or response body,
 or request headers.
+
+OS-SA2b. `refused` is a request that the gateway refused before any upstream attempt because the
+caller hit a limit of its own: its concurrency cap, its balance or quota, a model it may not use.
+Such a request says nothing about the health of the gateway or its upstreams, so it is not an
+error. `refused` and `client_gone` are the requests on the caller's side (用户侧拒绝); neither
+counts toward a success rate (`docs/spec-screen.md` OS-L2). An adapter whose gateway does not tell
+them apart reports such requests as `error`.
 
 OS-SA2a. For live mode by replay (section 13) an adapter also gives, for the requests of a recent
 range: an identity of the request's row, and the failed attempts that preceded the serving
@@ -177,7 +184,8 @@ OS-SL3. A request is one row of `request_logs` whose `created_at_unix_ms` lies i
 whose `request_kind` is not `active_probe_connectivity`. `created_at_unix_ms` is the start of the
 request (RL1c-1), although the row is written when the request ends. The adapter selects exactly
 these columns: `created_at_unix_ms`, `request_ip`, `model`, `provider_id`, `status`, `ttfb_ms`,
-`duration_ms`, `error_code`. A row without `created_at_unix_ms` (a legacy row) is not read.
+`duration_ms`, `error_code`, and `error_http_status` (OS-SL7). A row without `created_at_unix_ms`
+(a legacy row) is not read.
 
 OS-SL3a. The live read (OS-SA2a) selects the same columns and `id`, and from
 `tried_providers_json` only the `provider_id` and `duration_ms` of the entries whose `outcome` is
@@ -198,6 +206,25 @@ itself, whoever asks. Reason: after a restart the store already holds the routes
 so the live reader starts before the ingest of the new run has read the list; without it every
 request of that first read had an empty Group key and was counted on the route of Channels that
 are no longer listed.
+
+OS-SL7. A row is `refused` (OS-SA2b) when, as in the gateway's own rule (`request-outcome.spec.md`
+RO-1 and RO-2 of the LynShen gateway, and its release check): `status` is `error`, `provider_id` is
+null or empty, and (`error_code`, `error_http_status`) is one of the pairs below. A null code or
+status never matches. Any other `error` row is an `error`; an upstream that answers with a listed
+code names its Provider and stays an `error`.
+
+| Kind | Pairs |
+| --- | --- |
+| concurrency | `concurrent_request_limit` 429, `plan_key_concurrency` 429, `plan_device_limit` 429, `too_many_large_requests` 429, `phone_concurrency_limited` 429, `cyber_egg_concurrency_limited` 429, `websocket_connections_exceeded` 429 |
+| balance | `insufficient_balance` 402, `api_key_spend_limit_reached` 402, `org_spend_limit_reached` 402, `plan_quota_exhausted` 402, `plan_inactive` 402 |
+| model | `model_not_found` 404 |
+| cooldown | `key_cooldown` 429 |
+| cyber egg | `cyber_egg_tokens_locked` 403 |
+
+When the database refuses the column `error_http_status` (the account may not read it, or the
+gateway has none), the adapter reads every statement without it from then on, until its next
+start, and a row matches on `provider_id` and `error_code` alone; `request-monitor` logs it once.
+The count query of OS-SI6 applies the same rule.
 
 ## 4. Store
 
@@ -237,13 +264,18 @@ a gateway may write a row long after the start time it is stamped with (OS-SL3).
 OS-SI2. Backfill: on start the service computes each of the past `backfill_days` days (default
 30) that it has not completed yet, oldest first, then today so far.
 
+OS-SI2a. The store records the revision of the rollups it holds. A store of an older revision has
+every day of the backfill window computed again on start, as if none had been completed. Revision 2
+stores `refused` apart from `error` (OS-SL7); a store of revision 1 holds refusals as errors.
+
 OS-SI3. Follow: every `interval_seconds` (default 30) the service computes the last
 `lookback_minutes` (default 90) again. A request that runs longer than the lookback is counted
 only if its row appears before its start time leaves that window.
 
 OS-SI4. A request belongs to the bucket of its start time. `total` of a replay bucket is every
-terminal request; `errors` is those with status `error`; `client_gone` is not an error
-(`docs/spec-screen.md` OS-L2). In the per-route counts a request counts for the route that served
+terminal request; `errors` is those with status `error`; `userSide` is those with status
+`refused` or `client_gone`, which are not errors (`docs/spec-screen.md` OS-L2). The per-route counts
+of a bucket are quadruples: route index, requests, errors, user-side requests. In the per-route counts a request counts for the route that served
 it last; failed attempts on other Channels are not counted in replay.
 
 OS-SI5. The service reads the gateway's Group · Channel list at start and every 5 minutes.

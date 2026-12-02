@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,8 @@ type Ingestor struct {
 	salts    map[int][]byte
 	gen      atomic.Uint64
 	backfill atomic.Bool
+	// codeOnly is set once the adapter told refusals by their error code alone (spec OS-SL7).
+	codeOnly atomic.Bool
 }
 
 func New(adapter gateway.Adapter, st *store.Store, resolver geo.Resolver, opts Options, log *slog.Logger) *Ingestor {
@@ -206,6 +209,9 @@ func (in *Ingestor) Recompute(ctx context.Context, from, to time.Time) (int64, e
 	if err != nil {
 		return 0, fmt.Errorf("ingest: read %s to %s: %w", from.Format(time.RFC3339), to.Format(time.RFC3339), err)
 	}
+	if d, ok := in.adapter.(interface{ HTTPStatusUnavailable() bool }); ok && d.HTTPStatusUnavailable() && !in.codeOnly.Swap(true) {
+		in.log.Warn("the gateway database refused the column error_http_status; user-side refusals are told by their error code alone")
+	}
 	if err := in.store.ReplaceRange(fromBucket, toBucket, agg); err != nil {
 		return 0, err
 	}
@@ -214,6 +220,13 @@ func (in *Ingestor) Recompute(ctx context.Context, from, to time.Time) (int64, e
 }
 
 func doneKey(day int) string { return fmt.Sprintf("done:%d", day) }
+
+// rollupRevision names what the stored rollups mean. A store written by an older revision has
+// every past day read again on start (spec OS-SI2a). Revision 2 counts user-side refusals apart
+// from errors (OS-SL7).
+const rollupRevision = 2
+
+const revisionKey = "rollup_revision"
 
 // finalizeAfter is how long after the end of a day its client counts become final: no follow
 // pass reaches back into the day any more.
@@ -224,6 +237,16 @@ func (in *Ingestor) finalizeAfter() time.Duration { return in.opts.Lookback + 10
 func (in *Ingestor) Backfill(ctx context.Context) error {
 	in.backfill.Store(true)
 	defer in.backfill.Store(false)
+	if v, _, err := in.store.Meta(revisionKey); err != nil {
+		return err
+	} else if v != strconv.Itoa(rollupRevision) {
+		// Rollups of an older revision: every day of the window is read again. Forgetting the days
+		// and setting the revision is one step, so a stop in between cannot skip a day.
+		if err := in.store.ForgetDone(revisionKey, strconv.Itoa(rollupRevision)); err != nil {
+			return err
+		}
+		in.log.Info("rollups are of an older revision; reading every day again", "revision", rollupRevision)
+	}
 	now := in.now()
 	today := in.store.Day(now)
 	todayStart, _ := in.store.DayRange(today)

@@ -150,7 +150,7 @@ CREATE TABLE monoize_providers (
 CREATE TABLE request_logs (
   id TEXT PRIMARY KEY, request_id TEXT, user_id TEXT NOT NULL, api_key_id TEXT, model TEXT NOT NULL,
   provider_id TEXT, channel_id TEXT, is_stream INTEGER NOT NULL, status TEXT NOT NULL,
-  error_code TEXT, error_message TEXT, duration_ms INTEGER, ttfb_ms INTEGER, request_ip TEXT,
+  error_code TEXT, error_http_status INTEGER, error_message TEXT, duration_ms INTEGER, ttfb_ms INTEGER, request_ip TEXT,
   request_kind TEXT, created_at TEXT NOT NULL, created_at_unix_ms INTEGER, tried_providers_json TEXT);
 CREATE INDEX request_logs_time ON request_logs (created_at_unix_ms);
 `
@@ -252,7 +252,7 @@ func Generate(dir string, opts Options) error {
 		modelWeights[i] = m.weight
 		modelTotal += m.weight
 	}
-	insert, err := tx.Prepare(`INSERT INTO request_logs (id, request_id, user_id, api_key_id, model, provider_id, channel_id, is_stream, status, error_code, error_message, duration_ms, ttfb_ms, request_ip, request_kind, created_at, created_at_unix_ms, tried_providers_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	insert, err := tx.Prepare(`INSERT INTO request_logs (id, request_id, user_id, api_key_id, model, provider_id, channel_id, is_stream, status, error_code, error_http_status, error_message, duration_ms, ttfb_ms, request_ip, request_kind, created_at, created_at_unix_ms, tried_providers_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -260,8 +260,18 @@ func Generate(dir string, opts Options) error {
 
 	start := opts.Now.Add(-time.Duration(opts.Days) * 24 * time.Hour)
 	total := opts.Days * opts.PerDay
-	upstreamErrors := []string{"upstream_error", "upstream_error", "503", "request_timeout", "upstream_stream_decode_failed"}
-	rejections := []string{"rate_limit_exceeded", "model_not_found", "no_healthy_upstream"}
+	type failure struct {
+		code string
+		http int
+	}
+	upstreamErrors := []failure{{"upstream_error", 502}, {"upstream_error", 502}, {"503", 503}, {"request_timeout", 504}, {"upstream_stream_decode_failed", 502},
+		// An upstream that answers with a code the gateway also uses for its own refusals is
+		// still a failure, because the row names its Provider.
+		{"model_not_found", 404}}
+	// Rejected before a Channel was selected. The first three are refusals on the caller's side
+	// (the caller's concurrency cap, balance, or a model it may not use); the others are failures.
+	rejections := []failure{{"concurrent_request_limit", 429}, {"insufficient_balance", 402}, {"model_not_found", 404},
+		{"no_healthy_upstream", 503}, {"model_not_found", 503}}
 	for i := 0; i < total; i++ {
 		// A day of traffic follows a cosine: quiet at night, busy in the afternoon (UTC+8).
 		var at time.Time
@@ -280,14 +290,15 @@ func Generate(dir string, opts Options) error {
 		}
 		model := models[pick(r, modelWeights, modelTotal)].name
 		id := fmt.Sprintf("req-%08d", i)
-		var providerID, channelID, errorCode, errorMessage any
+		var providerID, channelID, errorCode, errorHTTP, errorMessage any
 		var ttfb, duration, tried any
 		status := "success"
 		stream := 0
-		if r.Float64() < 0.006 {
+		if r.Float64() < 0.02 {
 			// Rejected before a Channel was selected.
 			status = "error"
-			errorCode = rejections[r.IntN(len(rejections))]
+			rejection := rejections[r.IntN(len(rejections))]
+			errorCode, errorHTTP = rejection.code, rejection.http
 			errorMessage = Marker + " rejection detail"
 			duration = int64(20 + r.IntN(160))
 		} else {
@@ -310,7 +321,8 @@ func Generate(dir string, opts Options) error {
 			}
 			if r.Float64() < p.errRate {
 				status = "error"
-				errorCode = upstreamErrors[r.IntN(len(upstreamErrors))]
+				failure := upstreamErrors[r.IntN(len(upstreamErrors))]
+				errorCode, errorHTTP = failure.code, failure.http
 				errorMessage = Marker + " upstream said no at https://secret-host.example/v1 api_key: sk-" + Marker
 				duration = int64(lognormal(r, 1800, 1)) + failedMs + 900
 				if failed != "" {
@@ -339,12 +351,12 @@ func Generate(dir string, opts Options) error {
 				}
 			}
 		}
-		if _, err := insert.Exec(id, "rid-"+id, "user-"+Marker, "key-"+Marker, model, providerID, channelID, stream, status, errorCode, errorMessage, duration, ttfb, nullable(ip), nil, at.UTC().Format(time.RFC3339), at.UnixMilli(), tried); err != nil {
+		if _, err := insert.Exec(id, "rid-"+id, "user-"+Marker, "key-"+Marker, model, providerID, channelID, stream, status, errorCode, errorHTTP, errorMessage, duration, ttfb, nullable(ip), nil, at.UTC().Format(time.RFC3339), at.UnixMilli(), tried); err != nil {
 			return err
 		}
 		if i%100 == 0 {
 			// The gateway's own health probes must not be counted.
-			if _, err := insert.Exec("probe-"+id, "rid-probe-"+id, "_monoize_probe", nil, model, providers[0].id, "c-"+providers[0].id, 0, "success", nil, nil, int64(300), nil, nil, "active_probe_connectivity", at.UTC().Format(time.RFC3339), at.UnixMilli(), nil); err != nil {
+			if _, err := insert.Exec("probe-"+id, "rid-probe-"+id, "_monoize_probe", nil, model, providers[0].id, "c-"+providers[0].id, 0, "success", nil, nil, nil, int64(300), nil, nil, "active_probe_connectivity", at.UTC().Format(time.RFC3339), at.UnixMilli(), nil); err != nil {
 				return err
 			}
 		}

@@ -1,4 +1,4 @@
-import type { Capabilities, LiveEvent, LiveSource, Topology } from "../core/model";
+import type { Capabilities, FlowStatus, LiveEvent, LiveSource, Topology } from "../core/model";
 
 /**
  * Reader of the service's live events (`GET api/live`, docs/spec-service.md OS-SR6) for the page
@@ -46,7 +46,7 @@ export const DEFAULT_POLL_MS = 2_000;
 export const RESYNC_MS = 1_000;
 const MAX_ROUNDS = 3;
 
-const STATUSES = new Set(["success", "error", "client_gone"]);
+const STATUSES = new Set<string>(["success", "error", "client_gone", "refused"] satisfies FlowStatus[]);
 const num = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 /** Keeps the well-formed events of an answer; anything else is dropped. */
@@ -60,7 +60,7 @@ export function liveEvents(raw: unknown): LiveEvent[] {
     else if (item.type === "route" && num(item.route) && item.route >= 0) out.push({ type: "route", id, t, route: item.route });
     else if (item.type === "ttfb" && num(item.ttfbMs)) out.push({ type: "ttfb", id, t, ttfbMs: item.ttfbMs });
     else if (item.type === "end" && typeof item.status === "string" && STATUSES.has(item.status) && num(item.durationMs)) {
-      const end: LiveEvent = { type: "end", id, t, status: item.status as "success" | "error" | "client_gone", ttfbMs: num(item.ttfbMs) ? item.ttfbMs : null, durationMs: item.durationMs };
+      const end: LiveEvent = { type: "end", id, t, status: item.status as FlowStatus, ttfbMs: num(item.ttfbMs) ? item.ttfbMs : null, durationMs: item.durationMs };
       if (typeof item.errorCode === "string" && item.errorCode !== "") end.errorCode = item.errorCode;
       out.push(end);
     }

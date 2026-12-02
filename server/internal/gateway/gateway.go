@@ -14,7 +14,15 @@ const (
 	StatusSuccess Status = iota
 	StatusError
 	StatusClientGone
+	// StatusRefused is a request the gateway refused before any upstream attempt because the
+	// caller hit a limit of its own: a concurrency cap, its balance, a model it may not use. It
+	// says nothing about the health of the gateway, so it is not an error (spec OS-SA2b).
+	StatusRefused
 )
+
+// UserSide reports whether a status is on the caller's side: a refusal or a client that went
+// away. Neither counts toward a success rate (docs/spec-screen.md OS-L2).
+func (s Status) UserSide() bool { return s == StatusRefused || s == StatusClientGone }
 
 // RouteRef names the Group and Channel that served a request, by the gateway's own stable keys.
 type RouteRef struct {

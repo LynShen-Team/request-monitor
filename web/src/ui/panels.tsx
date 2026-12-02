@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { RankRow, RouteRow, Snapshot, TickerRow } from "../core/engine";
 import { formatCompact, formatCount, formatSeconds } from "../core/format";
+import { isUserSide } from "../core/model";
 
 function percent(value: number, digits = 1): string {
   return `${(value * 100).toFixed(digits)}%`;
@@ -83,7 +84,9 @@ export function ThroughputPanel({ snap }: { snap: Snapshot }) {
                 {(ok * 100).toFixed(ok >= 0.9995 ? 0 : 1)}
                 <em>%</em>
               </div>
-              <div className="stat-sub num">失败 {formatCount(kpi.errors)} 次</div>
+              <div className="stat-sub num" title={`用户侧拒绝 ${formatCount(kpi.userSide)} 次，不计入成功率`}>
+                失败 {formatCount(kpi.errors)} 次
+              </div>
             </>
           ) : (
             <>
@@ -211,8 +214,8 @@ export function RoutePanel({ snap }: { snap: Snapshot }) {
 const clockTime = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
 function FeedRow({ row }: { row: TickerRow }) {
-  const color = row.status === "success" ? "var(--ok)" : row.status === "error" ? "var(--err)" : row.status === "client_gone" ? "var(--warn)" : "var(--accent-2)";
-  const result = row.status === "pending" ? (row.ttfbMs ? "输出中" : "调度中") : row.status === "success" ? formatSeconds(row.durationMs) : row.status === "client_gone" ? "客户端断开" : (row.errorCode ?? "失败");
+  const color = row.status === "success" ? "var(--ok)" : row.status === "error" ? "var(--err)" : isUserSide(row.status) ? "var(--warn)" : "var(--accent-2)";
+  const result = row.status === "pending" ? (row.ttfbMs ? "输出中" : "调度中") : row.status === "success" ? formatSeconds(row.durationMs) : row.status === "client_gone" ? "客户端断开" : row.status === "refused" ? (row.errorCode ?? "用户侧拒绝") : (row.errorCode ?? "失败");
   return (
     <div className="feed-row">
       <i className={`dot${row.status === "pending" ? " is-ring" : ""}`} style={tone(color)} />
@@ -228,7 +231,7 @@ function FeedRow({ row }: { row: TickerRow }) {
       </div>
       <div className="feed-side">
         <span className={row.status === "pending" ? "muted" : undefined}>{result}</span>
-        <small>{row.ttfbMs && row.status !== "error" ? `首字 ${formatSeconds(row.ttfbMs)}` : " "}</small>
+        <small>{row.status === "refused" ? "用户侧拒绝" : row.ttfbMs && row.status !== "error" ? `首字 ${formatSeconds(row.ttfbMs)}` : " "}</small>
       </div>
     </div>
   );
@@ -258,6 +261,15 @@ export function SummaryPanel({ snap }: { snap: Snapshot }) {
           </div>
           <div className="stat-value">{!snap.ready ? "—" : snap.caps.errors ? formatCount(snap.kpi.errors) : "未记录"}</div>
         </div>
+        {snap.caps.errors ? (
+          <div className="stat">
+            <div className="stat-label">
+              <i className="dot" style={tone("var(--warn)")} />
+              用户侧拒绝
+            </div>
+            <div className="stat-value">{snap.ready ? formatCount(snap.kpi.userSide) : "—"}</div>
+          </div>
+        ) : null}
       </div>
       <div className="card-body">
         <div className="rows">
@@ -294,10 +306,10 @@ export function Legend({ live, errors, attribution }: { live: boolean; errors: b
           失败
         </span>
       ) : null}
-      {live ? (
+      {errors ? (
         <span>
           <i style={tone("var(--warn)")} />
-          客户端断开
+          用户侧拒绝
         </span>
       ) : null}
       {attribution ? (

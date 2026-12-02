@@ -1,6 +1,17 @@
 /** Data contract of Request Monitor. The preview fills it from sample data; production fills it from the API. */
 
-export type FlowStatus = "success" | "error" | "client_gone";
+/**
+ * `refused`: the gateway refused the request before any upstream attempt because the caller hit a
+ * limit of its own (concurrency, balance, a model it may not use). A refusal and `client_gone` are
+ * on the caller's side: neither is a failure, and neither counts toward a success rate (OS-L2).
+ */
+export type FlowStatus = "success" | "error" | "client_gone" | "refused";
+
+/** True for the statuses on the caller's side, shown together as 用户侧拒绝 (OS-L2). */
+export const isUserSide = (status: FlowStatus | "pending"): boolean => status === "refused" || status === "client_gone";
+
+/** Success rate = successes / (successes + failures); requests on the caller's side are left out (OS-L2). */
+export const successRate = (ok: number, errors: number): number => (ok + errors > 0 ? ok / (ok + errors) : 1);
 export type ReplayWindow = "24h" | "7d" | "30d";
 
 export interface Site {
@@ -91,14 +102,18 @@ export interface ReplayBucket {
   t0: number;
   total: number;
   errors: number;
+  /** Requests on the caller's side (refusals and clients that went away); in `total`, not in `errors`. */
+  userSide: number;
   ttfbP50: number;
-  /** Packed triples: route index (-1 = rejected at the gateway), requests, errors. */
+  /** Packed quadruples (`ROUTE_STRIDE`): route index (-1 = rejected at the gateway), requests, errors, user-side requests. */
   routes: number[];
   /** Requests per origin, indexed like `Topology.origins`. */
   origins: number[];
   /** Requests per model, indexed like `ReplayData.models`. */
   models: number[];
 }
+
+export const ROUTE_STRIDE = 4;
 
 export interface ReplayData {
   window: ReplayWindow;

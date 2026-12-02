@@ -31,11 +31,12 @@ The page's copy is in Simplified Chinese.
 
 ## Features
 
-- **Dispatch on a map.** A globe and a flat map, with a day and a night theme that switch by the time of day. Each request is a line from its region to the gateway and on to an upstream; dispatch, successful return, failure, and client disconnect each have their colour, and a request that changed Channel is marked.
+- **Dispatch on a map.** A globe and a flat map, with a day and a night theme that switch by the time of day. Each request is a line from its region to the gateway and on to an upstream; dispatch, successful return, failure, and user-side refusal each have their colour, and a request that changed Channel is marked.
 - **Live and replay.** The timeline replays 24 h / 7 d / 30 d and can play, pause, and scrub. When a gateway writes its log row only after a request ends, the service replays each request with its recorded timings and the page labels the mode "near real time".
 - **Every place opens.** Hover a user region, the gateway, or an upstream location for a summary; click it for requests, success rate, model and Channel breakdown, and the latest finished requests.
 - **Per-role views.** The service recognises admins, users, and guests from the gateway's own sign-in. Restricted Groups are merged on the server and show only their Group name to non-admins; guests can be kept out entirely.
 - **Nothing sensitive reaches the browser.** No client IP, user, key, request or response body, error detail, or upstream host name is sent. The server turns an IP into a region with a local offline database, down to the city; a city with fewer than 3 distinct clients in a day is shown as its province.
+- **The success rate is the gateway's own.** Success rate = successes / (successes + failures). Requests the gateway refuses because the caller hit a limit of its own (concurrency cap, balance, a model that does not exist for it) and clients that went away are counted apart as user-side refusals (`用户侧拒绝`) and do not lower it.
 - **Missing is shown as missing.** What the gateway does not record is shown as "not recorded" (`未记录`), never filled with made-up data.
 - **Easy to deploy.** One Go executable with the page built in, and SQLite inside. No other database, cache, or queue.
 

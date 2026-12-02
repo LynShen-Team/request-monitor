@@ -165,7 +165,7 @@ export function NodePanel({ detail, errors, onClose }: { detail: NodeDetail; err
                     {detail.kind === "origin" ? "" : ` · ${row.origin}`} · <span className="mono">{row.model}</span>
                   </div>
                 </div>
-                <span className="num">{row.status === "success" ? formatSeconds(row.durationMs) : row.status === "client_gone" ? "客户端断开" : (row.errorCode ?? "失败")}</span>
+                <span className="num">{row.status === "success" ? formatSeconds(row.durationMs) : row.status === "client_gone" ? "客户端断开" : row.status === "refused" ? (row.errorCode ?? "用户侧拒绝") : (row.errorCode ?? "失败")}</span>
               </div>
             ))}
           </>

@@ -262,7 +262,7 @@ func (l *Live) build(r *gateway.Request, now time.Time) lifecycle {
 	if lc.model == "" {
 		lc.model = "-"
 	}
-	if r.Status == gateway.StatusError {
+	if r.Status == gateway.StatusError || r.Status == gateway.StatusRefused {
 		lc.code = r.ErrorCode
 	}
 	if r.HasTTFB {
@@ -341,7 +341,7 @@ type LiveAnswer struct {
 	Events  []any  `json:"events"`
 }
 
-var statusName = map[gateway.Status]string{gateway.StatusSuccess: "success", gateway.StatusError: "error", gateway.StatusClientGone: "client_gone"}
+var statusName = map[gateway.Status]string{gateway.StatusSuccess: "success", gateway.StatusError: "error", gateway.StatusClientGone: "client_gone", gateway.StatusRefused: "refused"}
 
 // position reads a cursor. It reports false when the service cannot continue from it: it is
 // empty or malformed, it is of another run, or the buffer no longer reaches back to it.

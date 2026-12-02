@@ -145,19 +145,22 @@ export function makeSample(now: number): PreviewData {
       if (ago < 168) totals[r]!.c7 += count;
       totals[r]!.c30 += count;
     });
-    // Requests that the gateway rejects before it selects a Channel.
-    const rejected = Math.round(total * 0.006);
-    if (rejected > 0) routeHours.push(h, -1, rejected, rejected, 0);
+    // Requests that the gateway rejects before it selects a Channel. Most are refusals on the
+    // caller's side (a concurrency cap, the balance, a model it may not use); the rest are
+    // failures. The route row holds both; its non-failed part is the refusals.
+    const rejected = Math.round(total * 0.02);
+    const rejectedErr = Math.round(rejected * 0.3);
+    if (rejected > 0) routeHours.push(h, -1, rejected, rejectedErr, 0);
     const all = total + rejected;
     const gone = Math.round(all * 0.006);
     hours.total.push(all);
-    hours.err.push(errors + rejected);
+    hours.err.push(errors + rejectedErr);
     hours.gone.push(gone);
     hours.ok.push(all - errors - rejected - gone);
     hours.ttfb.push(total > 0 ? Math.round(ttfbSum / total) : 0);
     hours.dur.push(total > 0 ? Math.round(durSum / total) : 0);
     hours.ips.push(Math.round(8 + all / 160));
-    errRateAt.push(all > 0 ? (errors + rejected) / all : 0);
+    errRateAt.push(all > 0 ? (errors + rejectedErr) / all : 0);
     perModel.forEach((count, m) => {
       if (count >= 0.5) modelHours.push(h, m, Math.round(count));
     });
