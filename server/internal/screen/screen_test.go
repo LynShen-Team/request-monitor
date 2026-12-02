@@ -301,32 +301,43 @@ func TestNothingSensitiveIsStoredOrServed(t *testing.T) {
 	}
 }
 
-// A store written by an older rollup revision has every day of the window read again, so that
-// past days count refusals apart from errors as well (spec OS-SI2a).
+// A store written by an older rollup revision, or by the code alone because the database refused
+// error_http_status, has every day of the window read again, so that past days count refusals
+// apart from errors by the exact rule (spec OS-SI2a, OS-SL7).
 func TestOlderRollupsAreReadAgain(t *testing.T) {
-	env := testenv.New(t, testenv.Options{})
-	ctx := context.Background()
-	from, to := backfilledRange(env)
-	start, _ := env.Store.DayRange(env.Store.PrevDay(env.Store.Day(testenv.Now)))
-	day := store.Bucket(start)
-	// Yesterday as an older revision stored it: emptied, and the revision is 1.
-	if err := env.Store.ReplaceRange(day, day+288, store.NewAggregate()); err != nil {
-		t.Fatal(err)
+	for _, stored := range []string{"1", "2", "3-code-only"} {
+		env := testenv.New(t, testenv.Options{})
+		ctx := context.Background()
+		from, to := backfilledRange(env)
+		start, _ := env.Store.DayRange(env.Store.PrevDay(env.Store.Day(testenv.Now)))
+		day := store.Bucket(start)
+		// Yesterday as the older revision stored it: emptied here, so a re-read shows.
+		if err := env.Store.ReplaceRange(day, day+288, store.NewAggregate()); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Store.SetMeta("rollup_revision", stored); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := ingest.Reconcile(ctx, env.Adapter, env.Store, from, to); err != nil || result.Different == 0 {
+			t.Fatalf("%s: the emptied day still matches: %+v (%v)", stored, result, err)
+		}
+		if err := env.Ingest.Backfill(ctx); err != nil {
+			t.Fatal(err)
+		}
+		result, err := ingest.Reconcile(ctx, env.Adapter, env.Store, from, to)
+		if err != nil || result.Different != 0 || result.GatewayTotal == 0 {
+			t.Fatalf("%s: after the backfill of a new revision: %+v (%v)", stored, result, err)
+		}
+		if v, _, _ := env.Store.Meta("rollup_revision"); v != "3" {
+			t.Fatalf("%s: revision %q after the backfill", stored, v)
+		}
 	}
-	if err := env.Store.SetMeta("rollup_revision", "1"); err != nil {
-		t.Fatal(err)
-	}
-	if result, err := ingest.Reconcile(ctx, env.Adapter, env.Store, from, to); err != nil || result.Different == 0 {
-		t.Fatalf("the emptied day still matches: %+v (%v)", result, err)
-	}
-	if err := env.Ingest.Backfill(ctx); err != nil {
-		t.Fatal(err)
-	}
-	result, err := ingest.Reconcile(ctx, env.Adapter, env.Store, from, to)
-	if err != nil || result.Different != 0 || result.GatewayTotal == 0 {
-		t.Fatalf("after the backfill of a new revision: %+v (%v)", result, err)
-	}
-	if v, _, _ := env.Store.Meta("rollup_revision"); v != "2" {
-		t.Fatalf("revision %q after the backfill", v)
+}
+
+// Rollups read by the code alone are marked so, and the next start reads them again (OS-SI2a).
+func TestCodeOnlyRollupsAreMarked(t *testing.T) {
+	env := testenv.New(t, testenv.Options{WithoutHTTPStatus: true})
+	if v, _, _ := env.Store.Meta("rollup_revision"); v != "3-code-only" {
+		t.Fatalf("revision %q after a backfill without error_http_status", v)
 	}
 }

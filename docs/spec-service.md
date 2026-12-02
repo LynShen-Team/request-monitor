@@ -267,6 +267,9 @@ OS-SI2. Backfill: on start the service computes each of the past `backfill_days`
 OS-SI2a. The store records the revision of the rollups it holds. A store of an older revision has
 every day of the backfill window computed again on start, as if none had been completed. Revision 2
 stores `refused` apart from `error` (OS-SL7); a store of revision 1 holds refusals as errors.
+Revision 3 is revision 2 read by the exact rule: when a read tells refusals by the error code alone
+(OS-SL7), the store is marked `3-code-only`, so the next start, after the database grants the
+column, computes every day again.
 
 OS-SI3. Follow: every `interval_seconds` (default 30) the service computes the last
 `lookback_minutes` (default 90) again. A request that runs longer than the lookback is counted

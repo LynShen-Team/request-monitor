@@ -211,6 +211,11 @@ func (in *Ingestor) Recompute(ctx context.Context, from, to time.Time) (int64, e
 	}
 	if d, ok := in.adapter.(interface{ HTTPStatusUnavailable() bool }); ok && d.HTTPStatusUnavailable() && !in.codeOnly.Swap(true) {
 		in.log.Warn("the gateway database refused the column error_http_status; user-side refusals are told by their error code alone")
+		// Rollups by the code alone are of their own revision: once the database grants the
+		// column, the next start reads every day again by the exact rule (spec OS-SI2a).
+		if err := in.store.SetMeta(revisionKey, codeOnlyRevision); err != nil {
+			return 0, err
+		}
 	}
 	if err := in.store.ReplaceRange(fromBucket, toBucket, agg); err != nil {
 		return 0, err
@@ -223,10 +228,14 @@ func doneKey(day int) string { return fmt.Sprintf("done:%d", day) }
 
 // rollupRevision names what the stored rollups mean. A store written by an older revision has
 // every past day read again on start (spec OS-SI2a). Revision 2 counts user-side refusals apart
-// from errors (OS-SL7).
-const rollupRevision = 2
+// from errors (OS-SL7). Revision 3 reads again the stores that revision 2 wrote by the error code
+// alone, before the database granted error_http_status.
+const rollupRevision = 3
 
 const revisionKey = "rollup_revision"
+
+// codeOnlyRevision marks rollups whose refusals were told by the error code alone (OS-SL7).
+var codeOnlyRevision = strconv.Itoa(rollupRevision) + "-code-only"
 
 // finalizeAfter is how long after the end of a day its client counts become final: no follow
 // pass reaches back into the day any more.

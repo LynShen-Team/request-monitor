@@ -4,6 +4,7 @@ package testenv
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -46,6 +47,9 @@ type Options struct {
 	// Postgres, when set, is a PostgreSQL database: the demo is copied into a fresh schema of it
 	// and the adapter reads that instead of the demo file.
 	Postgres string
+	// WithoutHTTPStatus drops the column error_http_status from the demo gateway, as a database
+	// that does not grant it (spec OS-SL7).
+	WithoutHTTPStatus bool
 }
 
 // New writes a demo gateway into a temporary directory, backfills it, and returns the parts.
@@ -63,6 +67,16 @@ func New(t testing.TB, o Options) *Env {
 	dir := t.TempDir()
 	if err := devseed.Generate(dir, devseed.Options{Days: o.Days, PerDay: o.PerDay, Now: Now, Seed: 7}); err != nil {
 		t.Fatal(err)
+	}
+	if o.WithoutHTTPStatus {
+		db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, devseed.GatewayFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`ALTER TABLE request_logs DROP COLUMN error_http_status`); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
 	}
 	dsn := "sqlite://" + filepath.Join(dir, devseed.GatewayFile)
 	if o.Postgres != "" {
